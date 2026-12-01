@@ -1822,13 +1822,28 @@ const rules = [
       // Tailwind's `outline-0` sets `outline-width: 0px`, which hides the ring
       // like `outline-none` does (#283).
       for (const m of matches(/["'`][^"'`\n]*\b(?:focus:)?outline-(?:none|hidden|0)\b[^"'`\n]*["'`]/, code)) {
-        // Focus styles often sit in another string of the same cn(...) call.
-        const around = code.slice(Math.max(0, m.index - 400), m.index + m[0].length + 400);
+        // Focus styles often sit in another string of the same cn(...) call,
+        // but a replacement on a different element is not one (#398).
+        let around = m[0];
+        const from = Math.max(0, m.index - 400);
+        for (const c of matches(/\b(?:cn|cx|clsx|classnames|classNames|twMerge|twJoin)\s*\(/, code.slice(from, m.index))) {
+          const open = from + c.index + c[0].length - 1;
+          const close = callEnd(code, open);
+          // The outermost call that holds the string: a nested clsx(...) keeps the outer scope.
+          if (close > m.index) {
+            around = code.slice(open, close);
+            break;
+          }
+        }
         // The removal token itself, with any variants (`focus:outline-none`,
         // Tailwind v4's `focus-visible:outline-hidden`), must not count as the
         // replacement focus style it is missing.
         const withoutMatch = around.replace(/(?<![\w:-])(?:[\w-]+:)*outline-(?:none|hidden|0)\b/g, "");
-        if (/\b(?:focus|focus-visible|focus-within|group-focus-visible|peer-focus-visible):|data-\[(?:highlighted|selected|focus|focused)|aria-selected:|data-\[state=/.test(withoutMatch)) continue;
+        // `focus:ring-0`, `focus:shadow-none` and friends remove the focus
+        // indicator just like `outline-none` does, so they are not the
+        // replacement focus style either (#398).
+        const withoutRemovals = withoutMatch.replace(/(?<![\w:-])(?:focus|focus-visible):(?:ring-(?:0|transparent)|shadow-none|border-(?:transparent|0)|outline-0)\b/g, "");
+        if (/\b(?:focus|focus-visible|focus-within|group-focus-visible|peer-focus-visible):|data-\[(?:highlighted|selected|focus|focused)|aria-selected:|data-\[state=/.test(withoutRemovals)) continue;
         hits.push(m.index);
       }
       if (!/focus-visible/.test(code)) {
