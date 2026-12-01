@@ -1033,6 +1033,28 @@ test("welcome-back fires with or without '!'", () => {
   assert.deepStrictEqual(scanSource("<Text>Welcome back, Mary Jane</Text>\n", "a.tsx").map((f) => f.rule), ["welcome-back"]);
 });
 
+test("welcome-back catches time-of-day and hello greetings (issue #406)", () => {
+  const src =
+    "export const A = () => (\n" +
+    "  <>\n" +
+    "    <h1>Good morning, {user.name}</h1>\n" +
+    "    <h1>{`Good ${timeOfDay}, ${name}`}</h1>\n" +
+    "    <h1>Hello, {user.firstName} 👋</h1>\n" +
+    "  </>\n" +
+    ");\n";
+  assert.deepStrictEqual(scanSource(src, "Dashboard.tsx").map((f) => f.rule), ["welcome-back", "welcome-back", "welcome-back"]);
+  assert.deepStrictEqual(scanSource("<h1>Good afternoon, Sarah</h1>\n", "a.tsx").map((f) => f.rule), ["welcome-back"]);
+  assert.deepStrictEqual(scanSource("<h1>Good evening, Mary Jane</h1>\n", "a.tsx").map((f) => f.rule), ["welcome-back"]);
+  assert.deepStrictEqual(scanSource("<h1>Hi, Sarah</h1>\n", "a.tsx").map((f) => f.rule), ["welcome-back"]);
+  assert.deepStrictEqual(scanSource("<h1>Hey, {name}</h1>\n", "a.tsx").map((f) => f.rule), ["welcome-back"]);
+  // Prose after the comma stays quiet.
+  assert.deepStrictEqual(scanSource("<p>Good morning, here is what changed overnight.</p>\n", "a.tsx"), []);
+  assert.deepStrictEqual(scanSource("<p>Hello world</p>\n", "a.tsx"), []);
+  // Without a name after the comma, the new greetings stay quiet.
+  assert.deepStrictEqual(scanSource("<h1>Good morning</h1>\n", "a.tsx"), []);
+  assert.deepStrictEqual(scanSource("<h1>Hello</h1>\n", "a.tsx"), []);
+});
+
 test("XML ignore comments work", () => {
   const src = '<resources>\n  <!-- unslop-anything-ignore template-theme -->\n  <color name="purple_500">#6200EE</color>\n</resources>\n';
   assert.deepStrictEqual(scanSource(src, "colors.xml"), []);
