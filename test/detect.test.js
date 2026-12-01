@@ -258,6 +258,30 @@ test("buzzword-copy skips package names and identifiers, not copy", () => {
   assert.deepStrictEqual(buzz('import x from "y";\n<h1>Unleash your team</h1>\n', "Hero.tsx"), [2]);
 });
 
+test("buzzword-copy flags common filler from issue #405", () => {
+  // Issue #405: the eight repro lines from Hero.tsx each report buzzword-copy.
+  const buzz = (src, file) => scanSource(src, file).filter((f) => f.rule === "buzzword-copy").map((f) => f.line);
+  const hero = [
+    "<p>Built with cutting-edge technology</p>",
+    "<p>Streamline your workflow</p>",
+    "<p>Harness the power of AI</p>",
+    "<p>In today's fast-paced world</p>",
+    "<p>Say goodbye to spreadsheets</p>",
+    "<p>Your all-in-one platform</p>",
+    "<p>Boost your productivity</p>",
+    "<p>Transform the way you work</p>",
+  ].join("\n") + "\n";
+  assert.deepStrictEqual(buzz(hero, "Hero.tsx"), [1, 2, 3, 4, 5, 6, 7, 8]);
+  // The space variants of the hyphenated phrases flag too.
+  assert.deepStrictEqual(buzz("<p>Built with cutting edge technology</p>\n", "Hero.tsx"), [1]);
+  assert.deepStrictEqual(buzz("<p>In today's fast paced world</p>\n", "Hero.tsx"), [1]);
+  assert.deepStrictEqual(buzz("<p>Your all in one platform</p>\n", "Hero.tsx"), [1]);
+  // Quiet cases: `streamline` alone can be a function name, and `allInOne`
+  // is a camelCase identifier, not the hyphenated adjective.
+  assert.deepStrictEqual(buzz("function streamline(items) {}\n", "a.ts"), []);
+  assert.deepStrictEqual(buzz("const allInOne = true;\n", "a.ts"), []);
+});
+
 test("ignore comments from before the rename still work", () => {
   const src = '// unslopovich-ignore oops-error\nconst a = "Oops";\nconst b = "Oops"; // unslopovich-ignore\nconst c = "Oops";\n';
   assert.deepStrictEqual(scanSource(src, "a.ts").map((f) => f.line), [4]);
@@ -552,7 +576,7 @@ test("transition-all flags `all` anywhere in a transition list", () => {
   const property = ".y { transition-property: all; }\n";
   assert.deepStrictEqual(scanSource(property, "a.css").map((f) => f.rule), ["transition-all"]);
   // A property name that merely starts with `all` is not `all`.
-  const allInOne = ".a { transition: all-in-one .2s; }\n";
+  const allInOne = ".a { transition: all-sorts .2s; }\n";
   assert.deepStrictEqual(scanSource(allInOne, "a.css"), []);
   const named = ".b { transition: color .2s; }\n";
   assert.deepStrictEqual(scanSource(named, "a.css"), []);
