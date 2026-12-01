@@ -2877,22 +2877,23 @@ const rules = [
         // whose closing ">" this match starts at, or an outer link/button
         // when the label sits in a nested element.
         let enclosing = null;
-        for (const t of matches(/<(a|button)(?=[\s/>])/gi, code.slice(0, m.index))) enclosing = t;
+        for (const t of matches(/<(a|button|Link|NavLink|RouterLink|router-link)(?=[\s/>])/gi, code.slice(0, m.index + 1))) enclosing = t;
         if (enclosing) {
           const tagClose = tagEnd(code, enclosing.index + enclosing[0].length);
           const tag = code.slice(enclosing.index, tagClose === -1 ? undefined : tagClose + 1);
           // A </a> or </button> between the tag and the label means it is
           // not the enclosing element after all.
-          if (/<\/(?:a|button)\b/i.test(code.slice(tagClose === -1 ? m.index : tagClose, m.index))) enclosing = null;
+          if (/<\/(?:a|button|Link|NavLink|RouterLink|router-link)\b/i.test(code.slice(tagClose === -1 ? m.index : tagClose, m.index))) continue;
           else if (/[\s:]aria-label\s*=|[\s:]aria-labelledby\s*=/.test(tag)) continue;
         }
+        if (!enclosing) continue;
         // Visually hidden text after the label gives the link its purpose.
         // Read up to the enclosing link/button's close tag (or the next
         // close tag when there is none), so hidden text in a following
         // sibling element does not exempt the link.
         const labelEnd = m.index + m[0].length - 1;
         const tailEnd = enclosing
-          ? code.slice(labelEnd).search(/<\/(?:a|button)\s*>/i)
+          ? code.slice(labelEnd).search(/<\/(?:a|button|Link|NavLink|RouterLink|router-link)\s*>/i)
           : code.slice(labelEnd).search(/<\//);
         const tail = tailEnd === -1 ? code.slice(labelEnd, labelEnd + 200) : code.slice(labelEnd, labelEnd + tailEnd);
         if (/(?:class|className)\s*=\s*(?:"[^"]*|'[^']*|\{[^}]*)?(?:sr-only|visually-hidden)/.test(tail)) continue;
