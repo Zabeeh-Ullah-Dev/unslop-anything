@@ -2067,6 +2067,42 @@ const rules = [
         const labelEnd = closeOf(code, labelOpen);
         if (hasVagueLabel(code.slice(labelOpen, labelEnd))) hits.push(m.index);
       }
+      // Repeated vague link labels (issue #407): a row of "Learn more" /
+      // "Read more" links says nothing about where each one goes (WCAG 2.4.4,
+      // Link Purpose). One on its own under a clear heading is fine, so the
+      // whole family is counted per file and every occurrence is flagged only
+      // when the family appears 2 or more times. A link whose
+      // aria-label/aria-labelledby gives the real purpose, or whose label is
+      // followed by visually hidden text (Learn more<span className="sr-only">
+      // about sync</span>), does not count and is never flagged.
+      const vagueLabels = [];
+      for (const m of matches(/>\s*(Learn more|Read more|See more|Details|More)\s*</gi, code)) {
+        // The nearest enclosing <a> or <button> opening tag: either the tag
+        // whose closing ">" this match starts at, or an outer link/button
+        // when the label sits in a nested element.
+        let enclosing = null;
+        for (const t of matches(/<(a|button)(?=[\s/>])/gi, code.slice(0, m.index))) enclosing = t;
+        if (enclosing) {
+          const tagClose = tagEnd(code, enclosing.index + enclosing[0].length);
+          const tag = code.slice(enclosing.index, tagClose === -1 ? undefined : tagClose + 1);
+          // A </a> or </button> between the tag and the label means it is
+          // not the enclosing element after all.
+          if (/<\/(?:a|button)\b/i.test(code.slice(tagClose === -1 ? m.index : tagClose, m.index))) enclosing = null;
+          else if (/[\s:]aria-label\s*=|[\s:]aria-labelledby\s*=/.test(tag)) continue;
+        }
+        // Visually hidden text after the label gives the link its purpose.
+        // Read up to the enclosing link/button's close tag (or the next
+        // close tag when there is none), so hidden text in a following
+        // sibling element does not exempt the link.
+        const labelEnd = m.index + m[0].length - 1;
+        const tailEnd = enclosing
+          ? code.slice(labelEnd).search(/<\/(?:a|button)\s*>/i)
+          : code.slice(labelEnd).search(/<\//);
+        const tail = tailEnd === -1 ? code.slice(labelEnd, labelEnd + 200) : code.slice(labelEnd, labelEnd + tailEnd);
+        if (/(?:class|className)\s*=\s*(?:"[^"]*|'[^']*|\{[^}]*)?(?:sr-only|visually-hidden)/.test(tail)) continue;
+        vagueLabels.push(m.index);
+      }
+      if (vagueLabels.length >= 2) hits.push(...vagueLabels);
       return hits;
     },
   },
