@@ -2003,6 +2003,20 @@ test("unverified-claim allows one adjective between the number and the noun", ()
   assert.deepStrictEqual(rulesFor("<p>Join 10 minutes early</p>\n"), []);
 });
 
+test("unverified-claim flags invented star ratings, not ratings built from data", () => {
+  const rulesFor = (src) => scanSource(src, "a.tsx").map((f) => f.rule);
+  // The issue's repro (#403): all three lines are hard-coded ratings.
+  assert.deepStrictEqual(rulesFor("<p>Rated 4.9/5 by our users</p>\n"), ["unverified-claim"]);
+  assert.deepStrictEqual(rulesFor("<p>4.9 out of 5 stars</p>\n"), ["unverified-claim"]);
+  assert.deepStrictEqual(rulesFor("<p>★★★★★</p>\n"), ["unverified-claim"]);
+  // A rating built from data stays quiet: only a hard-coded number counts.
+  assert.deepStrictEqual(rulesFor("<p>{rating}/5</p>\n"), []);
+  assert.deepStrictEqual(rulesFor("<p>{product.stars} out of 5</p>\n"), []);
+  // A star-rating input and a single star favorite toggle stay quiet.
+  assert.deepStrictEqual(rulesFor("<StarRating value={rating} />\n"), []);
+  assert.deepStrictEqual(rulesFor("<button aria-label=\"Favorite\">★</button>\n"), []);
+});
+
 test("the installer --help flag prints usage and installs nothing", () => {
   const fs = require("fs");
   const os = require("os");
