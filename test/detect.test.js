@@ -2017,6 +2017,41 @@ test("unverified-claim flags invented star ratings, not ratings built from data"
   assert.deepStrictEqual(rulesFor("<button aria-label=\"Favorite\">★</button>\n"), []);
 });
 
+test("unverified-claim skips rating inputs and star templates, flags more rating forms", () => {
+  const rulesFor = (src) => scanSource(src, "a.tsx").map((f) => f.rule);
+  // A star run inside a rating input control stays quiet: the stars are
+  // the input, not a claim (#403).
+  assert.deepStrictEqual(rulesFor("<button onClick={() => setRating(4)}>★★★★</button>\n"), []);
+  assert.deepStrictEqual(rulesFor("<button onClick={() => setRating(5)}>★★★★★</button>\n"), []);
+  assert.deepStrictEqual(rulesFor("<button onClick={() => setHoverRating(4)}>★★★★</button>\n"), []);
+  // The input may wrap the stars in an inner element.
+  assert.deepStrictEqual(rulesFor("<button onClick={() => setRating(4)}><span>★★★★</span></button>\n"), []);
+  // A "rate this" label marks the control even without a rating handler.
+  assert.deepStrictEqual(rulesFor("<button aria-label=\"Rate this product\" onClick={() => submit(4)}>★★★★</button>\n"), []);
+  // But a plain display of literal stars is still a claim, even on a button.
+  assert.deepStrictEqual(rulesFor("<button onClick={handleSubmit}>★★★★</button>\n"), ["unverified-claim"]);
+  assert.deepStrictEqual(rulesFor("<div className=\"stars\">★★★★★</div>\n"), ["unverified-claim"]);
+  assert.deepStrictEqual(rulesFor("<div className=\"rating-stars\">★★★★★</div>\n"), ["unverified-claim"]);
+  // A variation selector after each star still counts as a star.
+  assert.deepStrictEqual(rulesFor("<p>⭐️⭐️⭐️⭐️⭐️</p>\n"), ["unverified-claim"]);
+  assert.deepStrictEqual(rulesFor("<p>⭐️⭐️⭐️⭐️</p>\n"), ["unverified-claim"]);
+  assert.deepStrictEqual(rulesFor("<p>⭐️⭐️⭐️</p>\n"), []);
+  // Integer numerators and more than one decimal digit count too.
+  assert.deepStrictEqual(rulesFor("<p>4 out of 5 stars</p>\n"), ["unverified-claim"]);
+  assert.deepStrictEqual(rulesFor("<p>Rated 4/5 by our users</p>\n"), ["unverified-claim"]);
+  assert.deepStrictEqual(rulesFor("<p>Rated 4.95/5 by our users</p>\n"), ["unverified-claim"]);
+  assert.deepStrictEqual(rulesFor("<p>4.95 out of 5 stars</p>\n"), ["unverified-claim"]);
+  // A star string sliced or indexed by the rating renders a data-driven
+  // rating, so it is not a claim.
+  assert.deepStrictEqual(rulesFor("const STARS = \"★★★★★\";\n<p>{STARS.slice(0, rating)}</p>\n"), []);
+  assert.deepStrictEqual(rulesFor("<p>{\"★★★★★\".slice(0, rating)}</p>\n"), []);
+  assert.deepStrictEqual(rulesFor("const LABELS = [\"★\", \"★★\", \"★★★\", \"★★★★\", \"★★★★★\"];\n<p>{LABELS[rating]}</p>\n"), []);
+  // But stars displayed directly still flag, even from a constant, and a
+  // constant slice still shows a fixed number of stars.
+  assert.deepStrictEqual(rulesFor("const STARS = \"★★★★★\";\n<p>{STARS}</p>\n"), ["unverified-claim"]);
+  assert.deepStrictEqual(rulesFor("const STARS = \"★★★★★\";\n<p>{STARS.slice(0, 3)}</p>\n"), ["unverified-claim"]);
+});
+
 test("the installer --help flag prints usage and installs nothing", () => {
   const fs = require("fs");
   const os = require("os");
