@@ -1689,7 +1689,7 @@ const rules = [
       // Reported once per file: it is usually a habit, not a one-off.
       // `all` may sit anywhere in the list, not just first:
       // `transition: color .2s, all .3s` counts, but a property name that
-      // merely starts with `all` (e.g. `all-in-one`) does not.
+      // merely starts with `all` (e.g. `all-sorts`) does not.
       // In a CSS-in-JS value the scan stops at the closing quote, so
       // `pointerEvents: "all"` later in the same style object is not read
       // as part of `transition: "opacity .2s"`.
@@ -1959,7 +1959,7 @@ const rules = [
     message: "Marketing filler in the interface.",
     fix: "Say what the screen does in plain words, or delete the line.",
     find({ code }) {
-      const re = /unlock (?:your|the) (?:full )?potential|\bseamless(?:ly)?\b|\beffortless(?:ly)?\b|\bsupercharg\w*|all in one place|\bnext[- ]level\b|\belevate your\b|\bgame[- ]?changer\b|\brevolutioni[sz]\w*|\bunleash\b|\bempower(?:s|ing)? you/i;
+      const re = /unlock (?:your|the) (?:full )?potential|\bseamless(?:ly)?\b|\beffortless(?:ly)?\b|\bsupercharg\w*|all in one place|\bnext[- ]level\b|\belevate your\b|\bgame[- ]?changer\b|\brevolutioni[sz]\w*|\bunleash\b|\bempower(?:s|ing)? you|\bstreamline your\b|\bcutting[- ]edge\b|\bharness the power\b|\bfast[- ]paced world\b|\bsay goodbye to\b|\ball[- ]in[- ]one\b|\bboost your productivity\b|\btransform the way you\b/i;
       const hits = [];
       for (const m of matches(re, code)) {
         // The line up to the match, at most 300 characters back.
