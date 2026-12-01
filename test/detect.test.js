@@ -395,6 +395,8 @@ test("buzzword-copy skips all-in-one inside identifiers, not copy (issue #475)",
   // Near misses: the phrase as copy still fires.
   assert.deepStrictEqual(buzz("<p>The all-in-one workspace for your team</p>\n", "Hero.tsx"), [1]);
   assert.deepStrictEqual(buzz("<p>Your all in one platform</p>\n", "Hero.tsx"), [1]);
+  assert.deepStrictEqual(buzz("<p>One app. All-in-one.</p>\n", "Hero.tsx"), [1]);
+  assert.deepStrictEqual(buzz("<p>Notes, tasks and chat, all-in-one. Free.</p>\n", "Hero.tsx"), [1]);
 });
 
 test("ignore comments from before the rename still work", () => {

@@ -3110,7 +3110,7 @@ const rules = [
         // or after it sits inside a URL slug, class name, i18n key or CSS selector,
         // so it is an identifier, not copy (#475). Only the hyphenated form can sit
         // inside an identifier, so the space form ("all in one") is left alone.
-        if (/^all-in-one$/i.test(m[0]) && (/[/.\-_A-Za-z0-9]$/.test(before) || /^[/.\-_A-Za-z0-9]/.test(after))) continue;
+        if (/^all-in-one$/i.test(m[0]) && (/[/.\-_A-Za-z0-9]$/.test(before) || /^(?:[/\-_A-Za-z0-9]|\.\w)/.test(after))) continue;
         hits.push(m.index);
       }
       return hits;
