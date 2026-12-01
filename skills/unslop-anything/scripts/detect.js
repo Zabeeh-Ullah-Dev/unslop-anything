@@ -2000,12 +2000,15 @@ const rules = [
       // comma, so a bare "Good morning" or "Hello world" stays quiet. The
       // comma branch only accepts a name (one or two words, or a {expression}
       // or ${expression}), so prose after the comma ("Welcome back, we have
-      // updated the team page.") stays quiet. The lookahead is the guard
+      // updated the team page.") stays quiet. The greeting must start at a
+      // word boundary, so "hi" inside "Sushi" or "Delhi" ("Sushi, Sam",
+      // "Delhi, Sarah") stays quiet. The lookahead is the guard
       // against prose: the greeting must end at punctuation, a string/JSX
       // boundary (including a closing backtick), or the end of the line, so
       // "Welcome back to the team page" stays quiet. A trailing emoji
-      // ("Hello, {name} 👋") is allowed before that boundary.
-      return [...matches(/(?:welcome back\s*(?:,\s*(?:\$?\{[^}\n]*\}|[A-Za-z][A-Za-z'’\-]*(?:\s+[A-Za-z][A-Za-z'’\-]*)?))?|(?:good (?:morning|afternoon|evening)|good \$\{\w+\}|hello|hi|hey)\s*,\s*(?:\$?\{[^}\n]*\}|[A-Za-z][A-Za-z'’\-]*(?:\s+[A-Za-z][A-Za-z'’\-]*)?))(?=(?:\s*[\p{Extended_Pictographic}\uFE0F\u200D]+)?\s*(?:[!?.]|["'`}]|<|$))/iu, code)].map((m) => m.index);
+      // ("Hello, {name} 👋"), including a skin-tone modifier ("👋🏽"), is
+      // allowed before that boundary.
+      return [...matches(/\b(?:welcome back\s*(?:,\s*(?:\$?\{[^}\n]*\}|[A-Za-z][A-Za-z'’\-]*(?:\s+[A-Za-z][A-Za-z'’\-]*)?))?|(?:good (?:morning|afternoon|evening)|good \$\{\w+\}|hello|hi|hey)\s*,\s*(?:\$?\{[^}\n]*\}|[A-Za-z][A-Za-z'’\-]*(?:\s+[A-Za-z][A-Za-z'’\-]*)?))(?=(?:\s*[\p{Extended_Pictographic}\p{Emoji_Modifier}\uFE0F\u200D]+)?\s*(?:[!?.]|["'`}]|<|$))/iu, code)].map((m) => m.index);
     },
   },
   {
