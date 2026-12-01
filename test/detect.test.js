@@ -1492,6 +1492,26 @@ test("focus-removed treats focus:ring-0 and focus:shadow-none as removals, not r
   assert.deepStrictEqual(lines('<input className={cn("focus:outline-none", "focus:ring-2")} />\n'), []);
   assert.deepStrictEqual(lines('<input className={cn("focus:outline-none", "focus:ring-0")} />\n'), [1]);
   assert.deepStrictEqual(lines('<button className="focus:outline-none" /><button className="focus:ring-2" />\n'), [1]);
+  // A cn(...) call starting far before the matched string still counts:
+  // the lookup has no distance cap, but a closed call is a separate call.
+  const filler = "px-4 ".repeat(90);
+  assert.deepStrictEqual(lines(`<input className={cn("${filler}", "focus:outline-none", "focus:ring-2")} />\n`), []);
+  assert.deepStrictEqual(lines(`<input className={cn("focus:ring-2", "${filler}", "focus:outline-none")} />\n`), []);
+  assert.deepStrictEqual(lines('<input className={cn("focus:outline-none")} /><input className={cn("focus:ring-2")} />\n'), [1]);
+  // Unconditional string concatenation on the same element counts, in either
+  // order; a removal in the other string does not, a conditional branch does
+  // not, and a neighbouring element's classes do not.
+  assert.deepStrictEqual(lines('<input className={"outline-none " + "focus:ring-2"} />\n'), []);
+  assert.deepStrictEqual(lines('<input className={"focus:ring-2" + " outline-none"} />\n'), []);
+  assert.deepStrictEqual(lines('<input className={"outline-none " + "focus:ring-0"} />\n'), [1]);
+  assert.deepStrictEqual(lines('<input className={cond ? "outline-none" : "focus:ring-2"} />\n'), [1]);
+  assert.deepStrictEqual(lines('<button className={"focus:outline-none"} /><button className={"focus:ring-2"} />\n'), [1]);
+  // Stacked variants before the focus variant are still removals, while a
+  // nonzero ring under the same stacked variants is still a replacement.
+  assert.deepStrictEqual(lines('<input className="focus:outline-none sm:focus:ring-0" />\n'), [1]);
+  assert.deepStrictEqual(lines('<input className="focus:outline-none sm:focus-visible:ring-0" />\n'), [1]);
+  assert.deepStrictEqual(lines('<input className="focus:outline-none md:hover:focus:shadow-none" />\n'), [1]);
+  assert.deepStrictEqual(lines('<input className="focus:outline-none sm:focus:ring-2" />\n'), []);
 });
 
 test("focus-removed flags outline: none and outline: 0 in JS/TS files (issue #225)", () => {
