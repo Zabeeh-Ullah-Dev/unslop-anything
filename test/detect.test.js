@@ -1246,6 +1246,28 @@ test("welcome-back catches time-of-day and hello greetings (issue #406)", () => 
   assert.deepStrictEqual(scanSource("<h1>Hello</h1>\n", "a.tsx"), []);
 });
 
+test("welcome-back stays quiet for non-names, self-introductions and log calls (issue #474)", () => {
+  // Issue #474: only the real greeting on line 5 greets a returning user.
+  const src =
+    "<h1>Hello, World!</h1>\n" +
+    "<h2>Hi, I'm Kam</h2>\n" +
+    "<p>Hi, there.</p>\n" +
+    '<script>console.log("Hello, World!");</script>\n' +
+    "<p>Welcome back, Sarah!</p>\n";
+  assert.deepStrictEqual(scanSource(src, "index.html").map((f) => f.rule), ["welcome-back"]);
+  // Each quiet line on its own stays quiet.
+  assert.deepStrictEqual(scanSource("<h1>Hello, World!</h1>\n", "a.tsx"), []);
+  assert.deepStrictEqual(scanSource("<h2>Hi, I'm Kam</h2>\n", "a.tsx"), []);
+  assert.deepStrictEqual(scanSource("<h2>Hi, I am Kam</h2>\n", "a.tsx"), []);
+  assert.deepStrictEqual(scanSource("<p>Hi, there.</p>\n", "a.tsx"), []);
+  assert.deepStrictEqual(scanSource("<p>Hello, everyone</p>\n", "a.tsx"), []);
+  assert.deepStrictEqual(scanSource("<p>Welcome back, all</p>\n", "a.tsx"), []);
+  assert.deepStrictEqual(scanSource('console.log("Hello, Sarah!");\n', "a.ts"), []);
+  // Near misses: a real name still fires, with or without an expression.
+  assert.deepStrictEqual(scanSource("<h1>Hello, Sarah!</h1>\n", "a.tsx").map((f) => f.rule), ["welcome-back"]);
+  assert.deepStrictEqual(scanSource("<h1>Hi, {name}</h1>\n", "a.tsx").map((f) => f.rule), ["welcome-back"]);
+});
+
 test("XML ignore comments work", () => {
   const src = '<resources>\n  <!-- unslop-anything-ignore template-theme -->\n  <color name="purple_500">#6200EE</color>\n</resources>\n';
   assert.deepStrictEqual(scanSource(src, "colors.xml"), []);
