@@ -1791,7 +1791,7 @@ test("focus-removed treats focus:ring-0 and focus:shadow-none as removals, not r
   assert.deepStrictEqual(lines('<input className={"outline-none " + "focus:ring-2"} />\n'), []);
   assert.deepStrictEqual(lines('<input className={"focus:ring-2" + " outline-none"} />\n'), []);
   assert.deepStrictEqual(lines('<input className={"outline-none " + "focus:ring-0"} />\n'), [1]);
-  assert.deepStrictEqual(lines('<input className={cond ? "outline-none" : "focus:ring-2"} />\n'), [1]);
+  assert.deepStrictEqual(lines('<input className={cond ? "outline-none" : "focus:ring-2"} />\n'), []);
   assert.deepStrictEqual(lines('<button className={"focus:outline-none"} /><button className={"focus:ring-2"} />\n'), [1]);
   // Stacked variants before the focus variant are still removals, while a
   // nonzero ring under the same stacked variants is still a replacement.

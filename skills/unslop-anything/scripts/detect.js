@@ -1671,8 +1671,8 @@ const rules = [
         // The stops may sit in another string of the same cn(...) / clsx(...) call.
         let scope = m[0];
         const from = Math.max(0, m.index - 400);
-        for (const c of matches(/\b(?:cn|cx|clsx|classnames|classNames|twMerge|twJoin)\s*\(/, code.slice(from, m.index))) {
-          const open = from + c.index + c[0].length - 1;
+        for (const c of matches(/\b(?:cn|cx|clsx|classnames|classNames|twMerge|twJoin)\s*\(/, code.slice(0, m.index))) {
+          const open = c.index + c[0].length - 1;
           const close = callEnd(code, open, m.index + m[0].length);
           // The outermost call that holds the string: a nested clsx(...) keeps the outer stops.
           if (close > m.index) {
@@ -2765,9 +2765,8 @@ const rules = [
         // No distance cap: a long cn(...) call may start far before the
         // matched string. A call closed before the match is a separate call,
         // so the close check below still keeps its classes out.
-        const from = 0;
-        for (const c of matches(/\b(?:cn|cx|clsx|classnames|classNames|twMerge|twJoin)\s*\(/, code.slice(from, m.index))) {
-          const open = from + c.index + c[0].length - 1;
+        for (const c of matches(/\b(?:cn|cx|clsx|classnames|classNames|twMerge|twJoin)\s*\(/, code.slice(0, m.index))) {
+          const open = c.index + c[0].length - 1;
           const close = callEnd(code, open);
           // The outermost call that holds the string: a nested clsx(...) keeps the outer scope.
           if (close > m.index) {
@@ -2775,21 +2774,13 @@ const rules = [
             break;
           }
         }
-        // No composition call holds the string: it may still share its element
-        // with classes added by unconditional string concatenation
-        // (`className={"outline-none " + "focus:ring-2"}`), so fall back to
-        // that attribute's `{...}` expression. Only a `+` with no conditional
-        // (`?`, `&&`, `||`) counts: a ternary branch may never apply, and the
-        // brace is the attribute value, so a neighbouring element is excluded.
         if (around === m[0]) {
-          const brace = code.lastIndexOf("{", m.index);
-          if (brace !== -1 && /(?:^|[\s:{])(?:className|class)\s*=\s*$/.test(code.slice(Math.max(0, brace - 30), brace))) {
-            const close = closeOf(code, brace);
-            if (close > m.index + m[0].length) {
-              const expr = code.slice(brace + 1, close - 1);
-              if (expr.includes("+") && !/\?|&&|\|\|/.test(expr)) around = code.slice(brace, close);
-            }
-          }
+          const lt = code.lastIndexOf("<", m.index);
+          const name = lt === -1 ? null : /^<[A-Za-z][\w:.-]*/.exec(code.slice(lt, lt + 80));
+          const close = name ? tagEnd(code, lt + name[0].length) : -1;
+          around = close > m.index
+            ? code.slice(lt, close + 1)
+            : code.slice(Math.max(0, m.index - 400), m.index + m[0].length + 400);
         }
         // The removal token itself, with any variants (`focus:outline-none`,
         // Tailwind v4's `focus-visible:outline-hidden`), must not count as the
