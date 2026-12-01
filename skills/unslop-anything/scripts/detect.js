@@ -1825,7 +1825,10 @@ const rules = [
         // Focus styles often sit in another string of the same cn(...) call,
         // but a replacement on a different element is not one (#398).
         let around = m[0];
-        const from = Math.max(0, m.index - 400);
+        // No distance cap: a long cn(...) call may start far before the
+        // matched string. A call closed before the match is a separate call,
+        // so the close check below still keeps its classes out.
+        const from = 0;
         for (const c of matches(/\b(?:cn|cx|clsx|classnames|classNames|twMerge|twJoin)\s*\(/, code.slice(from, m.index))) {
           const open = from + c.index + c[0].length - 1;
           const close = callEnd(code, open);
@@ -1835,14 +1838,31 @@ const rules = [
             break;
           }
         }
+        // No composition call holds the string: it may still share its element
+        // with classes added by unconditional string concatenation
+        // (`className={"outline-none " + "focus:ring-2"}`), so fall back to
+        // that attribute's `{...}` expression. Only a `+` with no conditional
+        // (`?`, `&&`, `||`) counts: a ternary branch may never apply, and the
+        // brace is the attribute value, so a neighbouring element is excluded.
+        if (around === m[0]) {
+          const brace = code.lastIndexOf("{", m.index);
+          if (brace !== -1 && /(?:^|[\s:{])(?:className|class)\s*=\s*$/.test(code.slice(Math.max(0, brace - 30), brace))) {
+            const close = closeOf(code, brace);
+            if (close > m.index + m[0].length) {
+              const expr = code.slice(brace + 1, close - 1);
+              if (expr.includes("+") && !/\?|&&|\|\|/.test(expr)) around = code.slice(brace, close);
+            }
+          }
+        }
         // The removal token itself, with any variants (`focus:outline-none`,
         // Tailwind v4's `focus-visible:outline-hidden`), must not count as the
         // replacement focus style it is missing.
         const withoutMatch = around.replace(/(?<![\w:-])(?:[\w-]+:)*outline-(?:none|hidden|0)\b/g, "");
         // `focus:ring-0`, `focus:shadow-none` and friends remove the focus
         // indicator just like `outline-none` does, so they are not the
-        // replacement focus style either (#398).
-        const withoutRemovals = withoutMatch.replace(/(?<![\w:-])(?:focus|focus-visible):(?:ring-(?:0|transparent)|shadow-none|border-(?:transparent|0)|outline-0)\b/g, "");
+        // replacement focus style either (#398). Variants may stack before
+        // the focus variant (`sm:focus:ring-0`), so those are stripped too.
+        const withoutRemovals = withoutMatch.replace(/(?<![\w:-])(?:[\w-]+:)*(?:focus|focus-visible):(?:ring-(?:0|transparent)|shadow-none|border-(?:transparent|0)|outline-0)\b/g, "");
         if (/\b(?:focus|focus-visible|focus-within|group-focus-visible|peer-focus-visible):|data-\[(?:highlighted|selected|focus|focused)|aria-selected:|data-\[state=/.test(withoutRemovals)) continue;
         hits.push(m.index);
       }
