@@ -637,6 +637,96 @@ function containingTagName(text, index) {
   return owner;
 }
 
+// The opening tags of the elements still open at `index`, innermost last.
+// Void elements never contain content, and self-closing tags do not either.
+function enclosingElementTags(text, index) {
+  const voids = new Set(["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"]);
+  const stack = [];
+  const tagRe = /<(\/?)([A-Za-z][\w:.-]*)(?=[\s/>])/g;
+  let m;
+  while ((m = tagRe.exec(text)) && m.index < index) {
+    const name = m[2];
+    if (m[1] === "/") {
+      for (let i = stack.length - 1; i >= 0; i--) {
+        if (stack[i].name === name) { stack.length = i; break; }
+      }
+      continue;
+    }
+    const end = tagEnd(text, m.index + m[0].length);
+    if (end === -1 || end >= index || voids.has(name.toLowerCase())) continue;
+    if (/\/\s*$/.test(text.slice(m.index + m[0].length, end))) continue;
+    stack.push({ name, tag: text.slice(m.index, end + 1) });
+  }
+  return stack.map((entry) => entry.tag);
+}
+
+// True when an opening tag's own attributes mark it as a rating input
+// control: a handler that sets the rating, or a "rate this" label. A
+// class like "rating-stars" on a display element is deliberately not
+// enough: literal stars shown as a rating are still a claim.
+function isRatingInputTag(tag) {
+  // A handler that sets the rating, e.g. onClick={() => setRating(4)}
+  // (React on*, Vue @click/v-on:, Svelte on:, Angular (click)). The
+  // camelCase-hump branch keeps words like "generate" quiet.
+  if (/(?:on\w+|@\w+|v-on:\w+|x-on:\w+|on:\w+|\(click\))\s*=\s*["'{][^"'}`]*?(?:\b(?:set|update|handle|change|on)?[Rr]at(?:ing|e)\b|(?<=[a-z])Rat(?:ing|e))/.test(tag)) return true;
+  // An accessible label or tooltip that says what the control does.
+  if (/(?:aria-label|title)\s*=\s*["'][^"']*\b[Rr]at(?:e|ing)\b/i.test(tag)) return true;
+  return false;
+}
+
+// The string literal holding the run at [start, end): its opening quote
+// must sit on the same line before the run with no unescaped same quote
+// between it and the run, and its closing quote on the same line after
+// it. Of the quote kinds that fit, the one opening nearest the run wins
+// (a line can hold an earlier string of another kind).
+function stringLiteralAround(code, start, end) {
+  let best = null;
+  for (const q of ['"', "'", "`"]) {
+    const open = code.lastIndexOf(q, start - 1);
+    if (open === -1 || code.slice(open + 1, start).includes("\n")) continue;
+    let escaped = false;
+    let closed = false;
+    for (let i = open + 1; i < start; i++) {
+      if (escaped) { escaped = false; continue; }
+      if (code[i] === "\\") { escaped = true; continue; }
+      if (code[i] === q) { closed = true; break; }
+    }
+    if (closed) continue;
+    let close = -1;
+    escaped = false;
+    for (let i = end; i < code.length; i++) {
+      if (code[i] === "\n") break;
+      if (escaped) { escaped = false; continue; }
+      if (code[i] === "\\") { escaped = true; continue; }
+      if (code[i] === q) { close = i; break; }
+    }
+    if (close === -1) continue;
+    if (!best || open > best.open) best = { open, close };
+  }
+  return best;
+}
+
+// True when a star run is a template for a data-driven rating rather
+// than a rating shown as-is: the literal itself is sliced by the rating,
+// or it is assigned to a name that is later sliced or indexed by a
+// variable (an array of star strings indexed by the rating counts too).
+// A constant slice, e.g. slice(0, 3), still shows a fixed number of
+// stars and stays a claim.
+function isStarTemplate(code, m) {
+  const str = stringLiteralAround(code, m.index, m.index + m[0].length);
+  if (!str) return false;
+  // "★★★★★".slice(0, rating): the literal is rendered from data.
+  if (/^\s*\.\s*(?:slice|substring)\s*\([^)]*[A-Za-z]/.test(code.slice(str.close + 1))) return true;
+  const before = code.slice(0, str.open);
+  const decl = /(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:\[[^\]]*|[^;"']*)$/.exec(before)
+    || /([A-Za-z_$][\w$]*)\s*=\s*(?:\[[^\]]*|[^;"']*)$/.exec(before)
+    || /([A-Za-z_$][\w$]*)\s*:\s*[^;"']*$/.exec(before);
+  if (!decl) return false;
+  const name = decl[1].replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const use = new RegExp(`\\b${name}\\s*(?:\\.\\s*(?:slice|substring)\\s*\\([^)]*[A-Za-z]|\\[\\s*[A-Za-z_$])`);
+  return use.test(code.slice(str.close + 1));
+}
+
 // isRegexStart, plus the slash right after an arrow (() => /x/.test(v)).
 function regexInExpression(text, i) {
   let j = i - 1;
@@ -1768,8 +1858,25 @@ const rules = [
     message: "Social proof or speed claim that the page does not back up.",
     fix: "Use a real, sourced number with what it compares to, or remove it. Never ship invented customer counts, logo walls, or testimonials.",
     find({ code }) {
-      const re = /\b(?:trusted|loved|used) by (?:over |more than )?[\d,.]+\s*[kKM]?\+?\s*(?:[A-Za-z]+\s+)?(?:teams|companies|developers|users|customers|people|businesses)|\bjoin (?:over |more than )?[\d,.]+\s*[kKM]?\+?\s+(?:[A-Za-z]+\s+)?(?:teams|companies|developers|users|customers|people|businesses|others|creators)|\b\d+x (?:faster|better|more productive|cheaper)\b|\brated\s+\d(?:\.\d)?\s*\/\s*5\b|\b\d\.\d\s+out of 5\b|[★⭐]{4,5}/i;
-      return [...matches(re, code)].map((m) => m.index);
+      // A star may carry an emoji variation selector (U+FE0F), so a run of
+      // five "⭐️" counts as five stars. The numeric forms take an integer
+      // numerator and any number of decimal digits.
+      const re = /\b(?:trusted|loved|used) by (?:over |more than )?[\d,.]+\s*[kKM]?\+?\s*(?:[A-Za-z]+\s+)?(?:teams|companies|developers|users|customers|people|businesses)|\bjoin (?:over |more than )?[\d,.]+\s*[kKM]?\+?\s+(?:[A-Za-z]+\s+)?(?:teams|companies|developers|users|customers|people|businesses|others|creators)|\b\d+x (?:faster|better|more productive|cheaper)\b|\brated\s+\d+(?:\.\d+)?\s*\/\s*5\b|\b\d+(?:\.\d+)?\s+out of 5\b|(?:[★⭐]\uFE0F?){4,5}/i;
+      const hits = [];
+      for (const m of matches(re, code)) {
+        // Only the star branch has carve-outs; the numeric claims always count.
+        if (/^[★⭐]/.test(m[0])) {
+          // A star-rating input (a button whose handler sets the rating) is
+          // an input, not a claim (#403). Any enclosing element may be the
+          // input, e.g. a button wrapping the stars in a span.
+          if (enclosingElementTags(code, m.index).some(isRatingInputTag)) continue;
+          // A star string sliced or indexed by the rating renders a
+          // data-driven rating; it is not itself a claim.
+          if (isStarTemplate(code, m)) continue;
+        }
+        hits.push(m.index);
+      }
+      return hits;
     },
   },
   {
