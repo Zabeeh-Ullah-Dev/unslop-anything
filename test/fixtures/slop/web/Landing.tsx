@@ -1,4 +1,5 @@
-import { Menu, Zap } from "lucide-react";
+import { Menu, Zap, Rocket, Shield } from "lucide-react";
+import { motion } from "framer-motion";
 
 export default function Landing() {
   return (
@@ -21,7 +22,12 @@ export default function Landing() {
           </div>
           <input className="outline-none" placeholder="Email" />
         </div>
+        <div><Rocket /></div>
+        <div><Shield /></div>
       </div>
+      <motion.section initial={{ opacity: 0, y: 20 }} whileInView={{ opacity: 1, y: 0 }}>Features</motion.section>
+      <motion.section initial={{ opacity: 0, y: 20 }} whileInView={{ opacity: 1, y: 0 }}>Pricing</motion.section>
+      <motion.section initial={{ opacity: 0, y: 20 }} whileInView={{ opacity: 1, y: 0 }}>FAQ</motion.section>
     </main>
   );
 }
