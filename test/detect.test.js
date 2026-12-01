@@ -1465,6 +1465,35 @@ test("focus-removed treats Tailwind's outline-0 like outline-none (issue #283)",
   assert.deepStrictEqual(rulesFor('<input className="focus:outline-2 focus:outline-offset-0" />\n'), []);
 });
 
+test("focus-removed treats focus:ring-0 and focus:shadow-none as removals, not replacements (issue #398)", () => {
+  const lines = (src, file = "Form.tsx") => scanSource(src, file).filter((f) => f.rule === "focus-removed").map((f) => f.line);
+  // Issue #398 repro:
+  const repro = [
+    "export const A = () => (",
+    "  <>",
+    '    <button className="focus:outline-none focus:ring-0">a</button>',
+    '    <input className="outline-none focus:ring-0 focus:border-transparent" />',
+    '    <button className="focus:outline-none focus:shadow-none">b</button>',
+    '    <button className="focus-visible:outline-none focus-visible:ring-0">c</button>',
+    '    <button className="focus:outline-none focus:ring-2">ok</button>',
+    "  </>",
+    ");",
+    "",
+  ].join("\n");
+  assert.deepStrictEqual(lines(repro), [3, 4, 5, 6]);
+  // Each removal class on its own is not a replacement focus style either.
+  assert.deepStrictEqual(lines('<input className="focus:outline-none focus:ring-transparent" />\n'), [1]);
+  assert.deepStrictEqual(lines('<input className="focus:outline-none focus:border-0" />\n'), [1]);
+  assert.deepStrictEqual(lines('<input className="focus-visible:outline-none focus-visible:shadow-none" />\n'), [1]);
+  // A real ring on keyboard focus stays quiet even with a removal elsewhere.
+  assert.deepStrictEqual(lines('<button className="focus:outline-none focus-visible:ring-2 focus:ring-0" />\n'), []);
+  // A replacement in another string of the same cn(...) call still counts,
+  // but a replacement on a different element does not.
+  assert.deepStrictEqual(lines('<input className={cn("focus:outline-none", "focus:ring-2")} />\n'), []);
+  assert.deepStrictEqual(lines('<input className={cn("focus:outline-none", "focus:ring-0")} />\n'), [1]);
+  assert.deepStrictEqual(lines('<button className="focus:outline-none" /><button className="focus:ring-2" />\n'), [1]);
+});
+
 test("focus-removed flags outline: none and outline: 0 in JS/TS files (issue #225)", () => {
   const lines = (src, file = "Field.tsx") => scanSource(src, file, { kind: "web" }).filter((f) => f.rule === "focus-removed").map((f) => f.line);
   // Issue #225 repro:
