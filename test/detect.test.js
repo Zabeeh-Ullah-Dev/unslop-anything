@@ -626,6 +626,30 @@ test("vague-button reads the value of a submit or button input (issue #145)", ()
   assert.deepStrictEqual(lines("<input type=submit value=Submit/>\n"), [1]);
 });
 
+test("vague-button flags repeated vague link labels, counted per family (issue #407)", () => {
+  const lines = (src, file = "Features.tsx") => scanSource(src, file).filter((f) => f.rule === "vague-button").map((f) => f.line);
+  // The issue's repro: two "Learn more" plus one "Read more" are the same
+  // tell, so all three flag.
+  const repro = 'export const A = () => (\n  <>\n    <a href="/sync">Learn more</a>\n    <a href="/share">Learn more</a>\n    <a href="/export">Read more</a>\n  </>\n);\n';
+  assert.deepStrictEqual(lines(repro), [3, 4, 5]);
+  // Any two of the family flag, including two different labels: one
+  // "Learn more" plus one unrelated "Details" flags both (family counting).
+  assert.deepStrictEqual(lines('<a href="/a">Learn more</a>\n<a href="/b">Details</a>\n'), [1, 2]);
+  assert.deepStrictEqual(lines('<a href="/a">See more</a>\n<button>More</button>\n'), [1, 2]);
+  // A single vague label under a clear heading is fine.
+  assert.deepStrictEqual(lines('<a href="/sync">Learn more</a>\n'), []);
+  assert.deepStrictEqual(lines('<a href="/export">Read more</a>\n'), []);
+  // Two links with aria-label / aria-labelledby stay quiet.
+  assert.deepStrictEqual(lines('<a href="/a" aria-label="Learn about sync">Learn more</a>\n<a href="/b" aria-label="Learn about sharing">Learn more</a>\n'), []);
+  assert.deepStrictEqual(lines('<a href="/a" aria-labelledby="sync-heading">Learn more</a>\n<a href="/b" aria-labelledby="share-heading">Learn more</a>\n'), []);
+  // Visually hidden text after the label gives the purpose, so it stays quiet.
+  assert.deepStrictEqual(lines('<a href="/a">Learn more<span className="sr-only"> about sync</span></a>\n<a href="/b">Learn more<span className="sr-only"> about sharing</span></a>\n'), []);
+  assert.deepStrictEqual(lines('<a href="/a">Learn more<span class="visually-hidden"> about sync</span></a>\n<a href="/b">Learn more</a>\n'), []);
+  // Exempt occurrences do not count: one plain plus one exempt stays quiet.
+  assert.deepStrictEqual(lines('<a href="/a" aria-label="Learn about sync">Learn more</a>\n<a href="/b">Learn more</a>\n'), []);
+  assert.deepStrictEqual(lines('<a href="/a">Learn more<span className="sr-only"> about sync</span></a>\n<a href="/b">Read more</a>\n'), []);
+});
+
 test("transition-all stops at the quote that ends a CSS-in-JS value", () => {
   // `all` in a later property of a style object is not part of the transition.
   const pointerEvents = 'const s = { transition: "opacity .2s", pointerEvents: "all" };\n';
