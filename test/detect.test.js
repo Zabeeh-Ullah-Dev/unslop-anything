@@ -1043,9 +1043,15 @@ test("welcome-back catches time-of-day and hello greetings (issue #406)", () => 
     "  </>\n" +
     ");\n";
   assert.deepStrictEqual(scanSource(src, "Dashboard.tsx").map((f) => f.rule), ["welcome-back", "welcome-back", "welcome-back"]);
+  // A skin-tone modifier on the trailing emoji still counts.
+  assert.deepStrictEqual(scanSource("<h1>Hello, {user.firstName} 👋🏽</h1>\n", "a.tsx").map((f) => f.rule), ["welcome-back"]);
   assert.deepStrictEqual(scanSource("<h1>Good afternoon, Sarah</h1>\n", "a.tsx").map((f) => f.rule), ["welcome-back"]);
   assert.deepStrictEqual(scanSource("<h1>Good evening, Mary Jane</h1>\n", "a.tsx").map((f) => f.rule), ["welcome-back"]);
   assert.deepStrictEqual(scanSource("<h1>Hi, Sarah</h1>\n", "a.tsx").map((f) => f.rule), ["welcome-back"]);
+  assert.deepStrictEqual(scanSource("<h1>Hi, Sam</h1>\n", "a.tsx").map((f) => f.rule), ["welcome-back"]);
+  // A greeting embedded in another word stays quiet.
+  assert.deepStrictEqual(scanSource("<h1>Sushi, Sam</h1>\n", "a.tsx"), []);
+  assert.deepStrictEqual(scanSource("<h1>Delhi, Sarah</h1>\n", "a.tsx"), []);
   assert.deepStrictEqual(scanSource("<h1>Hey, {name}</h1>\n", "a.tsx").map((f) => f.rule), ["welcome-back"]);
   // Prose after the comma stays quiet.
   assert.deepStrictEqual(scanSource("<p>Good morning, here is what changed overnight.</p>\n", "a.tsx"), []);
