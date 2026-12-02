@@ -2369,6 +2369,8 @@ test("unverified-claim flags social proof without a number (issue #402)", () => 
   const rulesFor = (src) => scanSource(src, "a.tsx").map((f) => f.rule);
   // The issue's repro: all four lines are social proof with no number to check.
   assert.deepStrictEqual(rulesFor("<p>Trusted by the world's best teams</p>\n"), ["unverified-claim"]);
+  // The curly apostrophe form flags too.
+  assert.deepStrictEqual(rulesFor("<p>Trusted by the world’s best teams</p>\n"), ["unverified-claim"]);
   assert.deepStrictEqual(rulesFor("<p>Join thousands of happy customers</p>\n"), ["unverified-claim"]);
   assert.deepStrictEqual(rulesFor("<p>Used by teams at Google, Meta and Stripe</p>\n"), ["unverified-claim"]);
   assert.deepStrictEqual(rulesFor("<p>Loved by developers everywhere</p>\n"), ["unverified-claim"]);
@@ -2377,6 +2379,10 @@ test("unverified-claim flags social proof without a number (issue #402)", () => 
   assert.deepStrictEqual(rulesFor("<p>Trusted by default</p>\n"), []);
   assert.deepStrictEqual(rulesFor("<p>Join the waitlist</p>\n"), []);
   assert.deepStrictEqual(rulesFor("<p>Join our Discord</p>\n"), []);
+  // An audience word that is only the prefix of a longer word stays quiet.
+  assert.deepStrictEqual(rulesFor("<p>Trusted by the world's best userspace</p>\n"), []);
+  assert.deepStrictEqual(rulesFor("<p>Trusted by 10,000 userspace</p>\n"), []);
+  assert.deepStrictEqual(rulesFor("<p>Join thousands of userspace</p>\n"), []);
 });
 
 test("unverified-claim flags invented star ratings, not ratings built from data", () => {
