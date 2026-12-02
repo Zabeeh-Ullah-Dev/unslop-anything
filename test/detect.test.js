@@ -2365,6 +2365,20 @@ test("unverified-claim allows one adjective between the number and the noun", ()
   assert.deepStrictEqual(rulesFor("<p>Join 10 minutes early</p>\n"), []);
 });
 
+test("unverified-claim flags social proof without a number (issue #402)", () => {
+  const rulesFor = (src) => scanSource(src, "a.tsx").map((f) => f.rule);
+  // The issue's repro: all four lines are social proof with no number to check.
+  assert.deepStrictEqual(rulesFor("<p>Trusted by the world's best teams</p>\n"), ["unverified-claim"]);
+  assert.deepStrictEqual(rulesFor("<p>Join thousands of happy customers</p>\n"), ["unverified-claim"]);
+  assert.deepStrictEqual(rulesFor("<p>Used by teams at Google, Meta and Stripe</p>\n"), ["unverified-claim"]);
+  assert.deepStrictEqual(rulesFor("<p>Loved by developers everywhere</p>\n"), ["unverified-claim"]);
+  // But a phrase with no audience word after it, or a different "join", stays quiet.
+  assert.deepStrictEqual(rulesFor("<p>Used by the build step</p>\n"), []);
+  assert.deepStrictEqual(rulesFor("<p>Trusted by default</p>\n"), []);
+  assert.deepStrictEqual(rulesFor("<p>Join the waitlist</p>\n"), []);
+  assert.deepStrictEqual(rulesFor("<p>Join our Discord</p>\n"), []);
+});
+
 test("unverified-claim flags invented star ratings, not ratings built from data", () => {
   const rulesFor = (src) => scanSource(src, "a.tsx").map((f) => f.rule);
   // The issue's repro (#403): all three lines are hard-coded ratings.
