@@ -2375,9 +2375,14 @@ test("unverified-claim flags social proof without a number (issue #402)", () => 
   assert.deepStrictEqual(rulesFor("<p>Trusted by the world\\'s best teams</p>\n"), ["unverified-claim"]);
   assert.deepStrictEqual(rulesFor("<p>Join thousands of happy customers</p>\n"), ["unverified-claim"]);
   assert.deepStrictEqual(rulesFor("<p>Used by teams at Google, Meta and Stripe</p>\n"), ["unverified-claim"]);
+  // A lowercase organization name counts too ("at npm").
+  assert.deepStrictEqual(rulesFor("<p>Used by teams at npm</p>\n"), ["unverified-claim"]);
+  // So does the name wrapping onto the next line.
+  assert.deepStrictEqual(rulesFor("<p>Used by teams\nat Google</p>\n"), ["unverified-claim"]);
   assert.deepStrictEqual(rulesFor("<p>Loved by developers everywhere</p>\n"), ["unverified-claim"]);
   // But "teams at" followed by ordinary usage, not an organization, stays quiet.
   assert.deepStrictEqual(rulesFor("<p>Used by teams at the start of each sprint</p>\n"), []);
+  assert.deepStrictEqual(rulesFor("<p>Used by teams at the same time</p>\n"), []);
   // A bare audience word after trusted/loved/used by flags too, no qualifier needed.
   assert.deepStrictEqual(rulesFor("<p>Used by teams to configure X</p>\n"), ["unverified-claim"]);
   assert.deepStrictEqual(rulesFor("<p>Trusted by developers</p>\n"), ["unverified-claim"]);
