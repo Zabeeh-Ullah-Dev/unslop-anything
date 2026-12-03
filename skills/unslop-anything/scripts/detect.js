@@ -12,7 +12,7 @@ const path = require("path");
 const VERSION = 1;
 // The package version that --version prints. The skill folder ships on its own, without the root package.json, so
 // it keeps its own copy; a test checks that it matches package.json.
-const PACKAGE_VERSION = "3.4.0";
+const PACKAGE_VERSION = "3.4.1";
 
 const STACK_BY_EXT = {
   ".swift": "swift",
@@ -67,7 +67,8 @@ const SKIP_DIRS = new Set([
   "www", ".unslop-anything", ".unslopovich", "Carthage", ".build", "generated", "__generated__",
 ]);
 
-const TEST_FILE = /(^|[./_-])(test|tests|spec|stories|story|preview|previews|fixture|fixtures|mock|mocks)\.[a-z]+$|_test\.dart$|PreviewParameterProvider\.kt$/i;
+// A bare name such as Story.tsx or Mock.ts is a real component, so a separator is required (issue #453).
+const TEST_FILE = /[./_-](test|tests|spec|stories|story|preview|previews|fixture|fixtures|mock|mocks)\.[a-z]+$|_test\.dart$|PreviewParameterProvider\.kt$/i;
 const TEST_FILE_NATIVE = /(?:Tests?|Previews)\.(?:swift|kt)$/;
 const TEST_DIR = /^(?:__tests__|__mocks__|__fixtures__|test|tests|testing|fixtures|mocks|androidTest|testDebug|UITests|e2e)$/;
 
@@ -292,15 +293,7 @@ function blankComments(text, stack) {
   const blank = (from, to) => {
     for (let i = from; i < to; i++) if (out[i] !== "\n") out[i] = " ";
   };
-  if (stack === "xml") {
-    for (let i = text.indexOf("<!--"); i !== -1; ) {
-      const close = text.indexOf("-->", i + 4);
-      if (close === -1) break;
-      blank(i, close + 3);
-      i = text.indexOf("<!--", close + 3);
-    }
-    return out.join("");
-  }
+  if (stack === "xml") return blankPairs(text, "<!--", "-->");
   let htmlCommentOpen = stack === "web";
   const web = htmlCommentOpen;
   const frontmatter = web ? /^---[ \t]*\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/.exec(text) : null;
@@ -400,6 +393,36 @@ function blankComments(text, stack) {
       quote = c;
     }
     i++;
+  }
+  return out.join("");
+}
+
+// Issue #472: each template language's own comment syntax, picked by file name.
+const TEMPLATE_COMMENTS = [
+  [[".blade.php"], [["{{--", "--}}"]]],
+  [[".twig", ".njk"], [["{#", "#}"]]],
+  [[".hbs", ".handlebars"], [["{{!--", "--}}"], ["{{!", "}}"]]],
+  [[".ejs", ".html.erb"], [["<%#", "%>"]]],
+];
+
+function blankTemplateComments(text, file) {
+  const name = path.basename(file).toLowerCase();
+  const entry = TEMPLATE_COMMENTS.find(([suffixes]) => suffixes.some((suffix) => name.endsWith(suffix)));
+  if (!entry) return text;
+  let out = text;
+  for (const [open, close] of entry[1]) out = blankPairs(out, open, close);
+  return out;
+}
+
+// Blanks every open...close pair, keeping offsets and newlines.
+function blankPairs(text, open, close) {
+  const out = text.split("");
+  for (let i = text.indexOf(open); i !== -1; ) {
+    const end = text.indexOf(close, i + open.length);
+    if (end === -1) break;
+    const stop = end + close.length;
+    for (let j = i; j < stop; j++) if (out[j] !== "\n") out[j] = " ";
+    i = text.indexOf(open, stop);
   }
   return out.join("");
 }
@@ -1047,6 +1070,72 @@ function cssTokens(value) {
 const DECORATIVE_ANIMATION_NAME = /(?:^|[-_])(?:pulse|ping|bounce|glow|breathe)(?:$|[-_])/i;
 const LOADING_ANIMATION_NAME = /(?:^|[-_])(?:spin|loader|loading|skeleton|shimmer)(?:$|[-_])/i;
 
+// A Tailwind animate-pulse class string that is a loading skeleton, for decorative-pulse and
+// reduced-motion. shadcn/ui's Skeleton (#497) pulses on a theme token (bg-accent, or bg-primary/10
+// in older versions) and says "skeleton" in its tag, its data-slot or its file name instead.
+function isSkeletonPulse(code, m, file) {
+  if (!/\banimate-pulse\b/.test(m[0])) return false;
+  // Only the pulse is a loading state: another animation in the same string (hover:animate-ping)
+  // still counts. animate-spin and animate-none are not flagged by either rule anyway.
+  if (/\banimate-(?:\[|(?!(?:pulse|spin|none)\b)[\w-])/.test(m[0])) return false;
+  if (/\bbg-(?:gray|slate|zinc|neutral|stone|muted|accent)\b|\bbg-primary\/\d+|skeleton/i.test(m[0])) return true;
+  if (/(?:^|[\\/])skeleton\.[\w.]+$/i.test(file || "")) return true;
+  // Otherwise, the opening tag that owns the class string: the nearest "<Name" before it whose
+  // tag, read by walkTag, is still open at the string. walkTag skips quoted values and {...}
+  // expressions, so count > 0, () => x and a nested icon={<Icon />} do not end the tag early,
+  // and a tag that closed before the string (an unrelated <Skeleton />) is passed over. Only the
+  // tag name, data-slot and class or className count, so title="skeleton" does not.
+  const owner = ownerTag(code, m.index);
+  if (owner === null) return false;
+  if (/^<[\w.:-]*skeleton/i.test(owner)) return true;
+  // In a {...} value only its string literals are values: n < skeletonCount ? ... is a condition,
+  // and so is a literal compared with ===, !==, == or != (page === "skeleton" ? ...).
+  for (const a of matches(/(?:^|\s)(?:data-slot|className|class)\s*=\s*("[^"]*"|'[^']*'|\{[^}]*\})/i, owner)) {
+    if (a[1][0] !== "{") {
+      if (/skeleton/i.test(a[1])) return true;
+      continue;
+    }
+    for (const v of matches(/"[^"]*"|'[^']*'|`[^`]*`/, a[1])) {
+      const before = a[1].slice(0, v.index);
+      const after = a[1].slice(v.index + v[0].length);
+      if (/[=!]==?\s*$/.test(before) || /^\s*[=!]==?/.test(after)) continue;
+      if (/skeleton/i.test(v[0])) return true;
+    }
+  }
+  return false;
+}
+
+// The text of the opening tag that holds the string at `index`, or null. A candidate must look
+// like a tag: "<", a name, then an attribute, "{", "/>" or ">" (not ">="), so a comparison such as
+// n <skeletonCount ? ... is not one. Reads stay inside a window, and the walks share a budget of
+// characters read. Tags that closed before the string (icons={[<I />, <I />]}) do not overlap, so
+// together they fit in the window and cannot use the budget up; only overlapping or unclosed
+// candidates can, and the budget keeps a file full of class strings linear.
+function ownerTag(code, index) {
+  const start = Math.max(0, index - 1000);
+  const win = code.slice(start, index + 1000);
+  const at = index - start;
+  let open = win.lastIndexOf("<", at);
+  for (let budget = 4 * 1000; open !== -1 && budget > 0; open = open > 0 ? win.lastIndexOf("<", open - 1) : -1) {
+    if (!/^<[A-Za-z][\w.:-]*(?![\w.:-])\s*(?:[A-Za-z_:@{]|\/>|>(?!=)|$)/.test(win.slice(open, open + 80))) continue;
+    const expressions = [];
+    const end = walkTag(win, open + 1, undefined, (s, e) => expressions.push([s, e]));
+    if (end !== -1 && end > at) {
+      // The tag's own attributes only: every {...} expression except a data-slot, class or
+      // className value is blanked, so a nested icon={<Icon data-slot="skeleton" />} says nothing
+      // about this tag.
+      let own = win.slice(open, end + 1);
+      for (const [s, e] of expressions) {
+        if (/(?:^|\s)(?:data-slot|className|class)\s*=\s*\{$/.test(win.slice(Math.max(open, s - 40), s))) continue;
+        own = own.slice(0, s - open) + " ".repeat(e - s) + own.slice(e - open);
+      }
+      return own;
+    }
+    budget -= (end === -1 ? win.length : end) - open;
+  }
+  return null;
+}
+
 function decorativeAnimationName(value) {
   const name = value.trim().replace(/^(?:"([\s\S]*)"|'([\s\S]*)')$/, "$1$2");
   return DECORATIVE_ANIMATION_NAME.test(name) ? name : null;
@@ -1127,32 +1216,15 @@ function isTextBrush(code, index) {
   return false;
 }
 
-// True when the match at `index` sits inside a log call (console.*,
-// logger.*, Log.*, print, debugPrint, NSLog) or a `throw new ...(...)`
-// that is still open there: on the same line, or opened on a line above
-// (`logger.error(\n  'Oops'\n)`). Log calls and thrown errors never
-// reach the user, so their messages stay quiet — but a call that already
-// closed does not hide visible copy after it:
-// `console.error(err); return <p>Oops!</p>;` still flags. Parens inside
-// string literals do not close the call, so a message such as
-// `console.error("a)b", "Oops")` stays quiet.
+// Match messages inside log calls or error constructors still open at `index`.
+// Issue #473: a returned or rejected Error can carry an internal message too. Issue #457: Kotlin throw has no "new"; Timber is Android's logger.
+// A closed call leaves any following UI copy visible to the rule.
 function insideLogCall(code, index) {
   const lineStart = code.lastIndexOf("\n", index) + 1;
-  const before = code.slice(lineStart, index);
-  const calls = /\b(?:console|logger|log|Log)\.\w+\s*\(|\b(?:print|debugPrint|NSLog)\s*\(|throw\s+new\s+\w+\s*\(/g;
-  let m;
-  while ((m = calls.exec(before))) {
-    const open = m.index + m[0].lastIndexOf("(");
-    if (callStillOpen(before, open)) return true;
-  }
-  return logCallOpenAbove(code, lineStart, index);
-}
-
-function logCallOpenAbove(code, lineStart, index) {
   let start = lineStart;
   for (let lines = 0; lines < 20 && start > 0; lines++) start = code.lastIndexOf("\n", start - 2) + 1;
-  start = Math.max(start, index - 4000);
-  const calls = /(?:\b(?:console|logger|log|Log)\.\w+|\b(?:print|debugPrint|NSLog)|throw\s+new\s+\w+)\s*$/;
+  start = Math.max(start, Math.min(lineStart, index - 4000));
+  const calls = /(?:\b(?:console|logger|log|Log|Timber)\.\w+|\b(?:print|debugPrint|NSLog)|throw\s+(?:new\s+)?[\w$]+(?:\.[\w$]+)*|\bnew\s+[\w$]*Error)\s*$/;
   const open = [];
   let quote = null;
   for (let i = start; i < index; i++) {
@@ -1162,39 +1234,10 @@ function logCallOpenAbove(code, lineStart, index) {
       else if (c === quote || (c === "\n" && quote !== "`")) quote = null;
     } else if ((c === '"' || c === "'" || c === "`") && !proseApostrophe(code, i)) quote = c;
     else if (c === "/" && isRegexStart(code, i)) i = skipRegex(code, i) - 1;
-    else if (c === "(") open.push(i < lineStart && calls.test(code.slice(Math.max(start, i - 60), i)));
+    else if (c === "(") open.push(calls.test(code.slice(Math.max(start, i - 60), i)));
     else if (c === ")") open.pop();
   }
   return open.includes(true);
-}
-
-// True when the `(` at `open` has no matching `)` before the end of `text`:
-// scan forward tracking paren depth, skipping string literals so a paren
-// inside a message neither closes nor opens the call.
-function callStillOpen(text, open) {
-  let depth = 0;
-  for (let i = open; i < text.length; i++) {
-    const c = text[i];
-    if (c === "\"" || c === "'" || c === "`") {
-      const quote = c;
-      i++;
-      while (i < text.length && text[i] !== quote) {
-        if (text[i] === "\\") i++;
-        i++;
-      }
-      continue;
-    }
-    if (c === "/" && isRegexStart(text, i)) {
-      i = skipRegex(text, i) - 1;
-      continue;
-    }
-    if (c === "(") depth++;
-    else if (c === ")") {
-      depth--;
-      if (depth === 0) return false;
-    }
-  }
-  return depth > 0;
 }
 
 // Index just past the bracket that closes the one at `open`.
@@ -1369,14 +1412,16 @@ function gradientScope(text, start, name) {
   const apply = /^\s*\.apply\s*\{/.exec(text.slice(end));
   if (apply) scope += text.slice(end, closeOf(text, end + apply[0].length - 1));
   // The assignment may sit on the line above: "const g =\n  ctx.create...".
-  const assigned = /([A-Za-z_$][\w$]*)\s*=\s*(?:new\s+)?[\w$.]*$/.exec(text.slice(Math.max(0, start - 200), start));
+  const assigned = /([A-Za-z_$][\w$]*)\s*(?::\s*[\w$.]+[?!]?\s*)?=\s*(?:new\s+)?[\w$.]*$/.exec(text.slice(Math.max(0, start - 200), start));
   if (assigned) {
     // Identifier characters only, so "$" is the one character to escape. The
     // lookbehind is the identifier boundary: \b fails before "$g", and a
     // preceding "." would make it another object's member (other.g).
     const variable = assigned[1].replace(/\$/g, "\\$");
     const region = bindingRegion(text.slice(end), variable);
-    for (const call of matches(new RegExp(`(?<![\\w$.])${variable}\\.(?:addColorStop|setColors)\\s*\\(|(?<![\\w$.])${variable}\\.colors\\s*=(?!=)`), region)) {
+    // A self./this. receiver is the same variable (a Swift or JS property).
+    const recv = "(?<![\\w$.])(?:(?:self|this)\\.)?";
+    for (const call of matches(new RegExp(`${recv}${variable}\\.(?:addColorStop|setColors)\\s*\\(|${recv}${variable}\\.colors\\s*=(?!=)`), region)) {
       const after = call.index + call[0].length;
       let tail;
       if (call[0].endsWith("(")) {
@@ -1734,7 +1779,8 @@ const rules = [
       if (/^(?:icons?|logos?|brands?)$/i.test(lastWord || "")) return [];
       const hits = [];
       let spent = 0;
-      for (const m of matches(/(?<!<\/)(?:LinearGradient|linearGradient|RadialGradient|radialGradient|AngularGradient|ConicGradient|MeshGradient|Brush\.(?:linear|radial|horizontal|vertical|sweep)Gradient|linear-gradient|radial-gradient|conic-gradient|GradientDrawable|<gradient\b)/, code)) {
+      // CAGradientLayer is UIKit's gradient; its colors come from layer.colors (issue #468).
+      for (const m of matches(/(?<!<\/)(?:LinearGradient|linearGradient|RadialGradient|radialGradient|SweepGradient|AngularGradient|ConicGradient|EllipticalGradient|ellipticalGradient|MeshGradient|Brush\.(?:linear|radial|horizontal|vertical|sweep)Gradient|linear-gradient|radial-gradient|conic-gradient|GradientDrawable|CAGradientLayer|<gradient\b)/, code)) {
         const lineStart = code.lastIndexOf("\n", m.index) + 1;
         if (/^\s*(?:import|export\s+\{|from)\b/.test(code.slice(lineStart, m.index))) continue;
         // Only the gradient's own stops count, not whatever follows it.
@@ -1840,6 +1886,10 @@ const rules = [
       // name can span lines (Inter\n Tight is Inter Tight), so its whitespace
       // is collapsed. --font-family is a custom property, not a declaration.
       for (const m of matches(/(?<![\w-])font-family\s*:\s*("[^"\n]*"|'[^'\n]*'|[^,;{}"'<>]*)/, code)) add(m[1].replace(/!\s*important\s*$/i, "").replace(/\s+/g, " "), m.index);
+      // A --font-* custom property (--font-display: "Fraunces") names a family the
+      // page uses through var(). --font-family is excluded, as above, and so are
+      // size, weight and similar tokens (--font-size-base: 16px) (#477).
+      for (const m of matches(/(?<![\w-])--font-(?!family\s*:)(?![\w-]*?\b(?:size|weight|style|leading|line|spacing|scale|variant|stretch)\b[\w-]*\s*:)[\w-]*\s*:\s*(?![\d.])("[^"\n]*"|'[^'\n]*'|[^,;{}"'<>]*)/, code)) add(m[1].replace(/!\s*important\s*$/i, "").replace(/\s+/g, " "), m.index);
       for (const m of matches(/\bfontFamily\s*:\s*\[?\s*(?:"([^"\n]*)"|'([^'\n]*)'|`([^`\n]*)`)/, code)) add((m[1] ?? m[2] ?? m[3]).split(",")[0], m.index);
       return inter.length && !others.size ? [Math.min(...inter)] : [];
     },
@@ -2060,7 +2110,8 @@ const rules = [
       // does not count. backdropFilter in a JS style object counts the same
       // way, except backdropFilter: "none". CSS `backdrop-filter: none` (and the
       // -webkit- form) removes the blur as well.
-      const all = [...matches(/\.(?:ultraThin|thin|regular|thick|ultraThick)Material\b|<BlurView\b|backdrop-filter(?!\s*:\s*none\b)|BackdropFilter\(|ImageFilter\.blur|\.glassEffect\(|\bbackdrop-blur(?!-none\b)|\bbackdropFilter\b(?!\s*:\s*["'`]none["'`])/, code)];
+      // UIKit's UIBlurEffect( counts as one surface (#466).
+      const all = [...matches(/\.(?:ultraThin|thin|regular|thick|ultraThick)Material\b|<BlurView\b|\bUIBlurEffect\(|backdrop-filter(?!\s*:\s*none\b)|BackdropFilter\(|ImageFilter\.blur|\.glassEffect\(|\bbackdrop-blur(?!-none\b)|\bbackdropFilter\b(?!\s*:\s*["'`]none["'`])/, code)];
       // A `-webkit-backdrop-filter` written next to the standard property is
       // the same blur surface, not a second one (#298): the `backdrop-filter`
       // inside `-webkit-backdrop-filter` already matches, so a standard
@@ -2068,7 +2119,17 @@ const rules = [
       // rule is dropped, and likewise a prefixed declaration that follows the
       // standard one, so the pair counts once in either order. A lone
       // prefixed declaration still counts.
+      // Flutter's `BackdropFilter(filter: ImageFilter.blur(...))` is one
+      // surface (#465): the blur that is a BackdropFilter's filter is dropped.
+      const backdrops = all
+        .filter((m) => m[0] === "BackdropFilter(")
+        .map((m) => [m.index, closeOf(code, m.index + m[0].length - 1)]);
       const surfaces = all.filter((m) => {
+        if (
+          m[0] === "ImageFilter.blur" &&
+          /\bfilter:\s*(?:\w+\.)?$/.test(code.slice(Math.max(0, m.index - 100), m.index)) &&
+          backdrops.some(([start, end]) => m.index > start && m.index < end)
+        ) return false;
         if (/supports-\[$|@supports\b[^{};]*$/.test(code.slice(Math.max(0, m.index - 300), m.index))) return false;
         if (code.slice(m.index - 8, m.index) === "-webkit-") {
           return !/(?<!-webkit-)backdrop-filter\s*:(?!\s*none\b)[^{}<]*$/.test(code.slice(0, m.index - 8));
@@ -2107,7 +2168,7 @@ const rules = [
       // as with mdi. A React import from "ionicons/icons" names the camelCase variants.
       const ionicons = /(?<![\w:-])(\[(?:name|icon)\]|(?:name|icon))(?![\w:-])\s*=\s*(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|`(?:[^`\\]|\\.)*`|\{[^{}]*\})/;
       const ioniconsImport = /\bimport\s*\{([^}]*)\}\s*from\s*["']ionicons\/icons["']/;
-      const re = /\bauto_awesome\b|\bAutoAwesome(?:Outlined|Rounded|Sharp|TwoTone)?(?:Icon)?\b|\bSparkles\b|\bSparklesIcon\b|\bSparkle\b|\bSparkleIcon\b|\bSparkles?FillIcon\b|\bSparks(?:Solid)?\b|\bIconSparkles\b|\bWandSparkles\b|\bWandSparklesIcon\b|✨|\b(?:Hi(?:Outline|Mini)?|Lu|Tb|Pi|Bs|Io|Ri)Sparkles?(?:Fill|Line|Outline|Sharp|Bold|Duotone|Light|Thin)?\b|\bRiSparkling(?:2)?(?:Fill|Line)?\b|\bMd(?:Outline|Round|Sharp|TwoTone)?AutoAwesome\b|\bfa(?:WandMagic)?Sparkles\b|(?<![\w-])fa-(?:wand-magic-)?sparkles(?![\w-])|(?<![\w-])ri-sparkling(?:-2)?-(?:line|fill)(?![\w-])|\bBsStars\b|(?<![\w-])bi-stars(?![\w-])|\bSparkle(?:\d{2})?(?:Regular|Filled)\b|\bWand2(?:Icon)?\b|\bStarsIcon\b|\bLucideStars\b|\bAutoFix(?:High|Normal|Off)(?:Outlined|Rounded|Sharp|TwoTone)?(?:Icon)?\b|\bMd(?:Outline|Round|Sharp|TwoTone)?AutoFix(?:High|Normal|Off)\b|\bauto_fix_(?:high|normal|off)\b/;
+      const re = /\bauto_awesome\b|\bAutoAwesome(?:Outlined|Rounded|Sharp|TwoTone)?(?:Icon)?\b|\bSparkles\b|\bSparklesIcon\b|\bSparkle\b|\bSparkleIcon\b|\bSparkles?FillIcon\b|\bSparks(?:Solid)?\b|\bIconSparkles\b|\bWandSparkles\b|\bWandSparklesIcon\b|✨|\b(?:Hi(?:Outline|Mini)?|Lu|Tb|Pi|Bs|Io|Ri)Sparkles?(?:Fill|Line|Outline|Sharp|Bold|Duotone|Light|Thin)?\b|\bRiSparkling(?:2)?(?:Fill|Line)?\b|\bMd(?:Outline|Round|Sharp|TwoTone)?AutoAwesome\b|\bfa(?:WandMagic)?Sparkles\b|(?<![\w-])fa-(?:wand-magic-)?sparkles(?![\w-])|(?<![\w-])ri-sparkling(?:-2)?-(?:line|fill)(?![\w-])|\bBsStars\b|(?<![\w-])bi-stars(?![\w-])|\bSparkle(?:\d{2})?(?:Regular|Filled)\b|\bWand2(?:Icon)?\b|\bStarsIcon\b|\bLucideStars\b|\bAutoFix(?:High|Normal|Off)(?:Outlined|Rounded|Sharp|TwoTone)?(?:Icon)?\b|\bMd(?:Outline|Round|Sharp|TwoTone)?AutoFix(?:High|Normal|Off)\b|(?<!\b(?:const|let|var|final)\s+)\bauto_fix_(?:high|normal|off)\b(?!\??\s*(?::|=(?!=)))/;
       const hits = [...matches(re, code)].map((m) => m.index);
       // Lucide's Stars is an alias of Sparkles (#408), but "Stars" is also a plain word and a
       // common rating component. It counts in a Lucide import, and as a <Stars> tag only in a
@@ -2234,7 +2295,7 @@ const rules = [
       for (const m of matches(re, code)) {
         if ((m[1] || m[2]) === "✨") continue; // reported by sparkle-icon
         const lineStart = code.lastIndexOf("\n", m.index) + 1;
-        if (/\b(?:console|logger|log)\.\w+\(|new Response\(|throw new/.test(code.slice(lineStart, m.index))) continue;
+        if (/\b(?:console|logger|log|Timber)\.\w+\s*\(|new Response\s*\(|throw\s+(?:new\s+)?[\w$]+(?:\.[\w$]+)*\s*\(/.test(code.slice(lineStart, m.index))) continue;
         hits.push(m.index);
       }
       return hits;
@@ -2245,7 +2306,7 @@ const rules = [
     family: "performance",
     severity: "noticeable",
     stacks: ["js", "swift", "kotlin", "dart"],
-    message: "A list built by mapping items inside a plain scroll container. Every row renders up front.",
+    message: "A list built by mapping items inside a plain scroll container. Every row renders up front, which matters once the list can grow past a screen or two.",
     fix: "Use the virtualized list: FlatList or FlashList, List or LazyVStack, LazyColumn, ListView.builder. Then profile scrolling on a real device.",
     find({ code, stack }) {
       const hits = [];
@@ -2284,7 +2345,8 @@ const rules = [
           if (bodyOpen === -1 || bodyOpen - (m.index + head.length) > 5) continue;
           const bodyEnd = closeOf(code, bodyOpen);
           spent += bodyEnd - bodyOpen;
-          if (/\.forEach\b|\bfor\s*\(/.test(code.slice(bodyOpen, bodyEnd))) hits.push(m.index);
+          // forEachIndexed is the same loop with an index (issue #469).
+          if (/\.forEach(?:Indexed)?\b|\bfor\s*\(/.test(code.slice(bodyOpen, bodyEnd))) hits.push(m.index);
         }
       }
       if (stack === "dart") {
@@ -2305,7 +2367,8 @@ const rules = [
               body = body.slice(0, inner.index) + body.slice(inner.index, innerEnd).replace(/[^\n]/g, " ") + body.slice(innerEnd);
             }
           }
-          if (/children:/.test(body) && /\.map\(|(?:[\[,]|\belse)\s*for\s*\(/.test(body)) hits.push(m.index);
+          // List.generate( builds every row up front just like .map( (issue #470).
+          if (/children:/.test(body) && /\.map\(|\bList\.generate\(|(?:[\[,]|\belse)\s*for\s*\(/.test(body)) hits.push(m.index);
         }
       }
       return hits;
@@ -2321,18 +2384,27 @@ const rules = [
     find({ code, stack }) {
       if (stack === "swift") {
         if (macOnlySwift(code)) return [];
-        const hits = [...matches(/\.system\(\s*size:|\.custom\(\s*"[^"]*"\s*,\s*size:\s*[\d.]+\s*\)/, code)].map((m) => m.index);
+        const hits = [...matches(/\.system\(\s*size:|\.custom\(\s*"[^"]*"\s*,\s*(?:size:\s*[\d.]+\s*\)|fixedSize:)/, code)].map((m) => m.index);
         if (!/UIFontMetrics|adjustsFontForContentSizeCategory/.test(code)) {
-          for (const m of matches(/UIFont\.(?:systemFont|boldSystemFont)\(\s*ofSize:|UIFont\(\s*name:/, code)) hits.push(m.index);
+          // Issue #459: italic and monospaced system fonts take a fixed size too.
+          for (const m of matches(/UIFont\.(?:systemFont|boldSystemFont|italicSystemFont|monospacedSystemFont|monospacedDigitSystemFont)\(\s*ofSize:|UIFont\(\s*name:/, code)) hits.push(m.index);
         }
         return hits;
       }
       const re = {
         js: /allowFontScaling\s*[=:]\s*\{?\s*false|maxFontSizeMultiplier\s*[=:]\s*\{?\s*1(?:\.0+)?(?![\d.])/,
-        dart: /textScaleFactor:\s*1(?:\.0+)?(?![\d.])|TextScaler\.noScaling|textScaler:\s*(?:const\s+)?TextScaler\.linear\(\s*1(?:\.0)?\s*\)/,
+        dart: /textScaleFactor:\s*1(?:\.0+)?(?![\d.])|MediaQuery\.withNoTextScaling\s*\(|TextScaler\.noScaling|textScaler:\s*(?:const\s+)?TextScaler\.linear\(\s*1(?:\.0)?\s*\)/,
         xml: /android:textSize="\d+(?:\.\d+)?(?:dp|px|dip)"/,
       }[stack];
-      return [...matches(re, code)].map((m) => m.index);
+      const hits = [...matches(re, code)].map((m) => m.index);
+      if (stack === "dart") {
+        // Issue #516: withClampedTextScaling only turns scaling off when maxScaleFactor is 1.
+        for (const m of matches(/MediaQuery\.withClampedTextScaling\s*\(/, code)) {
+          const args = code.slice(m.index + m[0].length, closeOf(code, m.index + m[0].length - 1));
+          if (/\bmaxScaleFactor:\s*1(?:\.0+)?(?![\d.])/.test(args)) hits.push(m.index);
+        }
+      }
+      return hits;
     },
   },
   {
@@ -2344,7 +2416,9 @@ const rules = [
     fix: "Keep edge-swipe back on iOS and predictive back on Android. Guard only real data loss (PopScope, OnBackPressedCallback, usePreventRemove) and say why.",
     find({ code, stack }) {
       const re = {
-        swift: /interactivePopGestureRecognizer\??\.isEnabled\s*=\s*false|\.navigationBarBackButtonHidden\(\s*(?:true)?\s*\)/,
+        // Issue #461: the receiver can be force-unwrapped (!.) as well as optional-chained (?.).
+        // Issue #517: UIKit also hides the Back button through navigationItem.
+        swift: /interactivePopGestureRecognizer[?!]?\.isEnabled\s*=\s*false\b|\.navigationBarBackButtonHidden\(\s*(?:true)?\s*\)|(?:\bnavigationItem\s*\.\s*|(?<![\w.]))(?:hidesBackButton\s*=\s*true\b|setHidesBackButton\(\s*true\s*,)/,
         js: /gestureEnabled\s*[:=]\s*\{?\s*false|fullScreenGestureEnabled\s*[:=]\s*\{?\s*false/,
         kotlin: /override\s+fun\s+onBackPressed\s*\(/,
         dart: /\bWillPopScope\s*\(/,
@@ -2362,11 +2436,35 @@ const rules = [
     message: "Hamburger menu or navigation drawer. It hides the top destinations behind a tap.",
     fix: "Ask first. Use tabs for three to five peer destinations; keep a drawer only for many destinations or a large-screen rail.",
     find({ code }) {
-      const re = /["']line\.(?:3\.horizontal|horizontal\.3)["']|\bIcons\.(?:Default\.|Filled\.|Outlined\.|Rounded\.|Sharp\.)?Menu\b|\bIcons\.menu(?:_rounded|_outlined|_sharp)?\b|\bCupertinoIcons\.(?:bars|line_horizontal_3)\b|\b(?:name|icon)=["'](?:menu(?:-outline|-sharp)?|bars)["']|\bcreateDrawerNavigator\b|from\s+["']expo-router\/drawer["']|\b(?:(?:Modal|Dismissible)NavigationDrawer|ModalDrawer)\s*\(|\b(?:drawer|endDrawer):\s*(?:const\s+)?\w*Drawer\b|<ion-menu\b|<IonMenu(?:Button|Toggle)?\b|<(?:q-drawer|QDrawer)(?![\w-])|<(?:mat-sidenav|mat-drawer)(?![\w-])|<(?:v-navigation-drawer|VNavigationDrawer)(?![\w-])|\bBars3(?:BottomLeft|BottomRight|CenterLeft)?Icon\b|\bIconMenu2\b|<(?:androidx\.drawerlayout\.widget|android\.support\.v4\.widget)\.DrawerLayout\b/;
+      // Issue #463: match JSX <DrawerLayoutAndroid tags while skipping TypeScript generics like useRef<DrawerLayoutAndroid>(null).
+      const re = /["']line\.(?:3\.horizontal|horizontal\.3)["']|\bIcons\.(?:Default\.|Filled\.|Outlined\.|Rounded\.|Sharp\.)?Menu\b|\bIcons\.menu(?:_rounded|_outlined|_sharp)?\b|\bCupertinoIcons\.(?:bars|line_horizontal_3)\b|\b(?:name|icon)=["'](?:menu(?:-outline|-sharp)?|bars)["']|\bcreateDrawerNavigator\b|from\s+["']expo-router\/drawer["']|\b(?:(?:Modal|Dismissible)NavigationDrawer|ModalDrawer)\s*\(|\b(?:drawer|endDrawer):\s*(?:const\s+)?\w*Drawer\b|<ion-menu\b|<IonMenu(?:Button|Toggle)?\b|<(?:q-drawer|QDrawer)(?![\w-])|<(?:mat-sidenav|mat-drawer)(?![\w-])|<(?:v-navigation-drawer|VNavigationDrawer)(?![\w-])|\bBars3(?:BottomLeft|BottomRight|CenterLeft)?Icon\b|\bIconMenu2\b|<(?:androidx\.drawerlayout\.widget|android\.support\.v4\.widget)\.DrawerLayout\b|<DrawerLayoutAndroid(?=\s+[A-Za-z_{]|\s*\/|\s*>(?!\s*[(\[,;|&=?)>]))/;
       const formField = /^(?:input|select|textarea|option|form|button|fieldset|output|meta|iframe|object|param|map|slot|details)$/i;
       for (const m of matches(re, code)) {
         if (/^(?:name|icon)=/.test(m[0]) && formField.test(ownerTagName(code, m.index) ?? "")) continue;
         return [m.index];
+      }
+      // Compose Material 2 passes the drawer as a Scaffold argument (issue #462).
+      let spent = 0;
+      for (const m of matches(/\bScaffold\s*\(/g, code)) {
+        if (spent > SCAN_BUDGET) break;
+        const open = m.index + m[0].length - 1;
+        const close = closeOf(code, open);
+        spent += close - open;
+        const arg = /\bdrawerContent\s*=/.exec(code.slice(open, close));
+        if (arg) return [open + arg.index];
+      }
+      // Lucide calls the hamburger Menu (#518). "Menu" is also a plain word and a dropdown
+      // component (MUI, React Native Paper), so it only counts in a Lucide import, aliased or
+      // not, as sparkle-icon does for Lucide's Stars.
+      const lucideImport = /\bimport\s*\{([^}]*)\}\s*from\s*["'](?:lucide-react|lucide-react-native|lucide-vue-next|lucide-svelte|@lucide\/[\w-]+)["']/;
+      for (const m of matches(lucideImport, code)) {
+        let offset = m[0].indexOf("{") + 1;
+        for (const specifier of m[1].split(",")) {
+          if (/^\s*(?:Menu|MenuIcon|LucideMenu)(?:\s+as\s+[\w$]+)?\s*$/.test(specifier)) {
+            return [m.index + offset + specifier.search(/\S/)];
+          }
+          offset += specifier.length + 1;
+        }
       }
       return [];
     },
@@ -2381,7 +2479,15 @@ const rules = [
     fix: "Make the information or control visible without hover, or guard it with @media (hover: hover) for pointer devices only.",
     find({ code }) {
       if (/hover:\s*hover/.test(code)) return [];
-      return [...matches(/\bonHoverIn\b|\bonMouseEnter\b|\bonMouseOver\b|:hover\b/, code)].map((m) => m.index);
+      // Issue #515: also Vue @mouseenter, Svelte on:mouseenter / onmouseenter, Angular (mouseenter).
+      const found = [...matches(/\bonHoverIn\b|\bon[Mm]ouse(?:[Ee]nter|[Oo]ver)\b|[@:]mouse(?:enter|over)\b|\(mouse(?:enter|over)\)|:hover\b/, code)].map((m) => m.index);
+      const hidden = /(?:^|\s)(?:opacity-0|hidden|invisible)(?=\s|$)/;
+      const revealed = /(?:^|\s)(?:(?:group|peer)-)?hover(?:\/[\w-]+)?:(?:opacity-100|block|flex|visible)(?=\s|$)/;
+      for (const m of matches(/\b(?:className|class)\s*=\s*(?:"([^"]*)"|'([^']*)')/, code)) {
+        const classes = m[1] ?? m[2];
+        if (hidden.test(classes) && revealed.test(classes)) found.push(m.index);
+      }
+      return found;
     },
   },
   {
@@ -2576,6 +2682,31 @@ const rules = [
     },
   },
   {
+    // Blurred colored blob behind a hero (#393). A Tailwind class string with
+    // an absolute or fixed, fully rounded, heavily blurred, colored element.
+    // backdrop-blur-* is glass-everywhere, and gray-family blobs are neutral.
+    id: "decorative-blob",
+    family: "looks-generated",
+    severity: "minor",
+    stacks: ["js", "web"],
+    message: "Blurred colored blob behind a hero, the old default decoration.",
+    fix: "Remove the blob. If the page needs depth, use a real image or a plain gradient that says something about the product.",
+    find({ code }) {
+      const hits = [];
+      for (const m of matches(/["'`][^"'`\n]{0,300}["'`]/, code)) {
+        const c = m[0];
+        if (!/(?<![\w-])(?:absolute|fixed)(?![\w-])/.test(c)) continue;
+        if (!/(?<![\w-])rounded-full(?![\w-])/.test(c)) continue;
+        const arbitrary = /(?<![\w-])blur-\[(\d+)px\](?![\w-])/.exec(c);
+        const largeBlur = /(?<![\w-])blur-(?:2xl|3xl)(?![\w-])/.test(c) || (arbitrary && +arbitrary[1] >= 40);
+        if (!largeBlur) continue;
+        if (!/(?<![\w-])bg-(?!(?:gray|slate|zinc|neutral|stone|opacity)-)[a-z]+-\d{2,3}(?:\/\d+)?(?![\w-])/.test(c)) continue;
+        hits.push(m.index);
+      }
+      return hits;
+    },
+  },
+  {
     id: "transition-all",
     family: "motion",
     severity: "minor",
@@ -2617,10 +2748,10 @@ const rules = [
     stacks: ["js", "web", "css"],
     message: "Pulsing or pinging element that is not a loading skeleton.",
     fix: "Animate only what is live or loading. Remove looping motion from badges, dots, and buttons.",
-    find({ code, stack }) {
+    find({ code, stack, file }) {
       const hits = [];
       if (stack !== "css") for (const m of matches(/["'`][^"'`\n]*\banimate-(?:pulse|ping|bounce)\b[^"'`\n]*["'`]/, code)) {
-        if (/\banimate-pulse\b/.test(m[0]) && /\bbg-(?:gray|slate|zinc|neutral|stone|muted)\b|skeleton/i.test(m[0])) continue;
+        if (isSkeletonPulse(code, m, file)) continue;
         hits.push(m.index);
       }
       // Plain CSS (#383): a rule whose animation loops forever on a decorative
@@ -2643,7 +2774,7 @@ const rules = [
     stacks: ["js", "web", "css"],
     message: "Animation with no prefers-reduced-motion fallback (first use in this file).",
     fix: "Add a @media (prefers-reduced-motion: reduce) fallback, guard the class with a motion-reduce: variant, or check useReducedMotion() / AccessibilityInfo in JS.",
-    find({ code, stack }) {
+    find({ code, stack, file }) {
       // Reported once per file, like transition-all: a missing fallback
       // is usually a habit, not a one-off. A fallback anywhere in the
       // file covers it, so the check is file-wide.
@@ -2660,7 +2791,7 @@ const rules = [
       // skeleton pulses are loading states, like decorative-pulse.
       for (const m of matches(/["'`][^"'`\n]*\banimate-(?:(?!spin\b)(?!none\b)[\w-]+|\[[^\s"'`\]]+\])[^"'`\n]*["'`]/, code)) {
         if (/\bmotion-(?:safe|reduce):/.test(m[0])) continue;
-        if (/\banimate-pulse\b/.test(m[0]) && /\bbg-(?:gray|slate|zinc|neutral|stone|muted)\b|skeleton/i.test(m[0])) continue;
+        if (isSkeletonPulse(code, m, file)) continue;
         hits.push(m.index);
         break;
       }
@@ -2889,7 +3020,8 @@ const rules = [
         // onClick/onclick (React, HTML), onClick$ (Qwik), @click/v-on:click (Vue, Alpine),
         // x-on:click (Alpine), on:click (Svelte) and (click) (Angular).
         if (!/\s(?:(?:on[cC]lick\$?|@click|v-on:click|x-on:click|on:click)(?:\.[\w-]+|\|\w+)*|\(click\))\s*=/.test(top)) continue;
-        if (/^<a\b/.test(tag) && /(?:^|[\s{:[])href\]?\s*=/.test(tag)) continue;
+        // Angular's routerLink / [routerLink] sets href on the anchor when it renders (#464).
+        if (/^<a\b/.test(tag) && /(?:^|[\s{:[])(?:href|routerLink)\]?\s*=/.test(tag)) continue;
         // A non-semantic clickable element (or href-less anchor) is only
         // keyboard- and screen-reader-accessible when it has both an
         // interactive ARIA role and a tabIndex.
@@ -2993,6 +3125,7 @@ const rules = [
         const end = budgetedTagEnd(code, m.index, budget);
         const tag = code.slice(m.index, end === -1 ? undefined : end);
         if ((tag.startsWith("<Image") || tag.startsWith("<Picture")) && !/\ssrc\s*=/.test(tag)) continue;
+        if (tag.startsWith("<Avatar.Image") && /\ssource\s*=/.test(tag) && !/\ssrc\s*=/.test(tag)) continue;
         const stripped = tag.replace(/=\s*(?:"[^"]*"|'[^']*')/g, '=""');
         let hasAltShorthand = false;
         let hasSpread = false;
@@ -3007,13 +3140,15 @@ const rules = [
           || hasSpread
           || (stack === "web" && /\bv-bind\s*=\s*(?:"[^"]*\{\s*[^"]*\balt\s*(?::|[,}])[^"]*"|'[^']*\{\s*[^']*\balt\s*(?::|[,}])[^']*')/.test(tag))
           || (stack === "web" && /\s:?alt(?=[\s/>]|$)/.test(stripped));
-        // role="presentation" or role="none" is explicitly decorative. The
-        // leading whitespace keeps data-role and role inside another attribute
-        // value from counting; the value must be a static string (#399).
-        const roleAttr = /(?<=\s)role\s*=\s*("[^"]*"|'[^']*'|\{[^}]*\})/i.exec(tag);
+        // role="presentation" or role="none" is explicitly decorative (axe
+        // image-alt agrees). Leading whitespace keeps data-role and a role=
+        // buried inside another attribute value from counting; the value must
+        // be a static string: quoted, unquoted HTML, or a JSX {"..."} /
+        // {'...'} / {`...`} literal (#399).
+        const roleAttr = /(?<=\s)role\s*=\s*("[^"]*"|'[^']*'|\{[^}]*\}|[^\s/>"'{=]+)/i.exec(tag);
         const decorative =
           roleAttr &&
-          /^\s*(?:"\s*(?:presentation|none)\s*"|'\s*(?:presentation|none)\s*'|\{\s*["']\s*(?:presentation|none)\s*["']\s*\})\s*$/i.test(
+          /^\s*(?:"\s*(?:presentation|none)\s*"|'\s*(?:presentation|none)\s*'|\{\s*["'`]\s*(?:presentation|none)\s*["'`]\s*\}|(?:presentation|none))\s*$/i.test(
             roleAttr[1],
           );
         if (!hasAlt && !decorative) hits.push(m.index);
@@ -3032,25 +3167,50 @@ const rules = [
       // Ids a <label for/htmlFor> in this file points to (static strings only).
       const labelledBy = new Set();
       const attrValue = (v) => v.replace(/^[{"'\s]+|[}"'\s]+$/g, "");
-      for (const m of matches(/<label\b[^<>]*?\s:?(?:htmlFor|for)\s*=\s*("[^"]+"|'[^']+'|\{[^{}]+\})/, code)) {
+      // shadcn/ui's <Label> renders a <label> (issue #495).
+      for (const m of matches(/<[lL]abel\b[^<>]*?\s:?(?:htmlFor|for)\s*=\s*("[^"]+"|'[^']+'|\{[^{}]+\})/, code)) {
         labelledBy.add(attrValue(m[1]));
       }
-      // Ranges wrapped in a <label>...</label> pair.
+      // Ranges wrapped in a <label>...</label> (or <Label>...</Label>) pair.
       const wrapped = [];
-      for (const m of matches(/<label\b[^<>]*>/, code)) {
-        const tag = m[0];
-        if (/\/\s*>$/.test(tag)) continue;
-        const close = code.indexOf("</label>", m.index + tag.length);
+      // The opening tag is read to its real end, so `className={n < 1 ? ...}` does not cut it.
+      for (const m of matches(/<([lL]abel)(?=[\s/>])/, code)) {
+        const tagClose = tagEnd(code, m.index + m[0].length);
+        if (tagClose === -1 || code[tagClose - 1] === "/") continue;
+        const close = code.indexOf(`</${m[1]}>`, tagClose + 1);
         if (close !== -1) wrapped.push([m.index, close]);
+      }
+      for (const m of matches(/<(FormControl|FormItem|Field\.Root)(?=[\s/>])/, code)) {
+        const tagClose = tagEnd(code, m.index + m[0].length);
+        if (tagClose === -1 || code[tagClose - 1] === "/") continue;
+        let depth = 1;
+        let close = -1;
+        for (const t of matches(new RegExp(`<(/?)${m[1].replace(".", "\\.")}(?=[\\s/>])`), code.slice(tagClose))) {
+          if (t[1]) {
+            if (--depth === 0) { close = tagClose + t.index; break; }
+          } else {
+            const end = tagEnd(code, tagClose + t.index + t[0].length);
+            if (end !== -1 && code[end - 1] !== "/") depth++;
+          }
+        }
+        if (close === -1) continue;
+        const body = code.slice(tagClose, close);
+        if (!/<(?:FormLabel|Field\.Label)(?=[\s/>])/.test(body)) continue;
+        const fields = [...matches(/<(?:input|textarea|Input|Textarea)(?=[\s/>])/, body)].filter((f) => /[\s:]placeholder\s*=/.test(body.slice(f.index, tagEnd(body, f.index + f[0].length))));
+        if (fields.length === 1) wrapped.push([m.index, close]);
       }
       const hits = [];
       const budget = { spent: 0 };
-      for (const m of matches(/<(?:input|textarea)(?=[\s/>])/, code)) {
+      // shadcn/ui's <Input> and <Textarea> render a bare <input>/<textarea> (issue #495).
+      for (const m of matches(/<(?:input|textarea|Input|Textarea)(?=[\s/>])/, code)) {
         if (budget.spent > SCAN_BUDGET) break;
         const end = budgetedTagEnd(code, m.index, budget);
         const tag = code.slice(m.index, end === -1 ? undefined : end);
         if (!/[\s:]placeholder\s*=/.test(tag)) continue;
         if (/[\s:]aria-label\s*=|[\s:]aria-labelledby\s*=/.test(tag)) continue;
+        // HeroUI and Mantine inputs render their own label from a label prop.
+        // Quoted values are blanked first, so placeholder="label=value" is not a label prop.
+        if (/^<[IT]/.test(tag) && /\slabel\s*=/.test(tag.replace(/"[^"]*"|'[^']*'/g, '""'))) continue;
         const type = /[\s:]type\s*=\s*(?:"([^"]*)"|'([^']*)'|\{\s*"([^"]*)"\s*\}|\{\s*'([^']*)'\s*\})/.exec(tag);
         const typeVal = (type?.[1] ?? type?.[2] ?? type?.[3] ?? type?.[4] ?? "").toLowerCase();
         // Hidden and submit inputs need no label; a search input with
@@ -3073,7 +3233,10 @@ const rules = [
     message: "Pinch zoom disabled in the viewport settings.",
     fix: "Remove maximum-scale and user-scalable from the viewport. If inputs zoom on focus in iOS, give them a 16px font size instead.",
     find({ code }) {
-      return [...matches(/user-scalable\s*=\s*(?:no|0)|maximum-scale\s*=\s*1(?:\.0+)?(?![\d.])|userScalable:\s*false|maximumScale:\s*1(?:\.0+)?(?![\d.])/, code)].map((m) => m.index);
+      // Viewport keys and values ignore case, and browsers read user-scalable=false as no (issue #514).
+      const viewport = matches(/(?<![\w-])(?:user-scalable\s*=\s*(?:no|false|0(?!\d))|maximum-scale\s*=\s*1(?:\.0+)?(?![\d.e]))/i, code);
+      const props = matches(/userScalable:\s*false|maximumScale:\s*1(?:\.0+)?(?![\d.])/, code);
+      return [...viewport, ...props].map((m) => m.index).sort((a, b) => a - b);
     },
   },
   {
@@ -3086,10 +3249,7 @@ const rules = [
     find({ code }) {
       const hits = [];
       for (const m of matches(/\b(?:wh)?oops\b|something went wrong|\boh no\b|\buh[- ]?oh\b|\ban (?:unexpected |unknown )?error (?:has )?occurred\b/i, code)) {
-        // Log calls and thrown errors never reach the user, so skip a match
-        // inside one: console.*, logger.*, Log.*, print, debugPrint, NSLog,
-        // or `throw new Error(...)`. Only the call itself hides the match —
-        // visible copy after the call closed on the same line still flags.
+        // Skip internal messages in log calls and error constructors.
         if (insideLogCall(code, m.index)) continue;
         hits.push(m.index);
       }
@@ -3125,6 +3285,11 @@ const rules = [
         if (/^unleash$/i.test(m[0]) && /\b(?:const|let|var|new)\s+$/.test(before)) continue;
         // An object key or destructured name needs a brace or a key colon, so `Dream, unleash, create.` is copy.
         if (m[0] === "unleash" && (/^\.[A-Za-z_$]/.test(after) || (/\{[^{}]*$/.test(before) && /[{,]\s*$/.test(before) && /^\s*[:,}]/.test(after)))) continue;
+        // `all-in-one` with a `/`, `.`, `-`, `_` or a letter or digit right before
+        // or after it sits inside a URL slug, class name, i18n key or CSS selector,
+        // so it is an identifier, not copy (#475). Only the hyphenated form can sit
+        // inside an identifier, so the space form ("all in one") is left alone.
+        if (/^all-in-one$/i.test(m[0]) && (/[/.\-_A-Za-z0-9]$/.test(before) || /^(?:[/\-_A-Za-z0-9]|\.\w)/.test(after))) continue;
         hits.push(m.index);
       }
       return hits;
@@ -3137,7 +3302,7 @@ const rules = [
     stacks: null,
     message: "A greeting spending prime screen space.",
     fix: "Use that space for what a returning user came to do.",
-    find({ code }) {
+    find({ code, file }) {
       // Flag the greeting with or without "!": "Welcome back", "Welcome back,
       // Sarah", "Welcome back, {name}", "Welcome back!". Time-of-day greetings
       // ("Good morning", "Good afternoon", "Good evening", "Good ${timeOfDay}")
@@ -3154,7 +3319,25 @@ const rules = [
       // "Welcome back to the team page" stays quiet. A trailing emoji
       // ("Hello, {name} 👋"), including a skin-tone modifier ("👋🏽"), is
       // allowed before that boundary.
-      return [...matches(/\b(?:welcome back\s*(?:,\s*(?:\$?\{[^}\n]*\}|\\\((?:[^()\n]|\([^()\n]*\))*\)|\$[A-Za-z_]\w*|%(?:\d+\$)?[sd@]|[A-Za-z][A-Za-z'’\-]*(?:\s+[A-Za-z][A-Za-z'’\-]*)?))?|(?:good (?:morning|afternoon|evening)|good \$\{\w+\}|hello|hi|hey)\s*,\s*(?:\$?\{[^}\n]*\}|\\\((?:[^()\n]|\([^()\n]*\))*\)|\$[A-Za-z_]\w*|%(?:\d+\$)?[sd@]|[A-Za-z][A-Za-z'’\-]*(?:\s+[A-Za-z][A-Za-z'’\-]*)?))(?=(?:\s*[\p{Extended_Pictographic}\p{Emoji_Modifier}\uFE0F\u200D]+)?\s*(?:[!?.]|["'`}]|<|$))/iu, code)].map((m) => m.index);
+      // The name may also be an ERB or EJS output tag.
+      const hits = [];
+      for (const m of matches(/\b(?:welcome back\s*(?:,\s*(?:\$?\{[^}\n]*\}|\\\((?:[^()\n]|\([^()\n]*\))*\)|\$[A-Za-z_]\w*|%(?:\d+\$)?[sd@]|<%[=-][^%\n]*%>|[A-Za-z][A-Za-z'’\-]*(?:\s+[A-Za-z][A-Za-z'’\-]*)?))?|(?:good (?:morning|afternoon|evening)|good \$\{\w+\}|hello|hi|hey)\s*,\s*(?:\$?\{[^}\n]*\}|\\\((?:[^()\n]|\([^()\n]*\))*\)|\$[A-Za-z_]\w*|%(?:\d+\$)?[sd@]|<%[=-][^%\n]*%>|[A-Za-z][A-Za-z'’\-]*(?:\s+[A-Za-z][A-Za-z'’\-]*)?))(?=(?:\s*[\p{Extended_Pictographic}\p{Emoji_Modifier}\uFE0F\u200D]+)?\s*(?:[!?.]|["'`}]|<|$))/iu, code)) {
+        // "World", "there", "everyone" and "all" after the comma are not names,
+        // and neither is a self-introduction ("Hi, I'm ...", "Hi, I am ...") (#474).
+        const comma = m[0].indexOf(",");
+        if (comma !== -1) {
+          const after = m[0].slice(comma + 1).trim();
+          if (/^I(?:['’]m| am)\b/i.test(after)) continue;
+          const word = /^[A-Za-z][A-Za-z'’\-]*/.exec(after);
+          if (word && ["world", "there", "everyone", "all"].includes(word[0].toLowerCase())) continue;
+        }
+        // In ERB, `<%-` is a trimmed control tag.
+        if (m[0].includes("<%-") && !/\.ejs$/i.test(file)) continue;
+        // A greeting inside a log call is not shown to a returning user (#474).
+        if (insideLogCall(code, m.index)) continue;
+        hits.push(m.index);
+      }
+      return hits;
     },
   },
   {
@@ -3165,7 +3348,36 @@ const rules = [
     message: "Button label that does not say what happens.",
     fix: "Use a verb and an object: \"Save address\", \"Send invoice\", \"Book table\".",
     find({ code }) {
-      const hits = [...matches(/(?:title|label|text)\s*[=:]\s*\{?\s*["'](?:Submit|Click here|Tap here)["']|>\s*(?:Submit|Click here|Tap here)\s*</i, code)].map((m) => m.index);
+      const hits = [...matches(/(?:title|label|text)\s*[=:]\s*\{?\s*["'](?:Submit|Click here|Tap here)["']/i, code)].map((m) => m.index);
+      // Element text counts only inside a button or link, so a "Submit" page
+      // heading or a <Text> outside a button stays quiet (issue #501), as the
+      // native branches below already do.
+      const buttonTag = /<(a|button|Link|NavLink|RouterLink|router-link|Pressable|Touchable\w*|[A-Za-z][\w.:-]*?(?:button|btn))(?=[\s/>])/gi;
+      for (const m of matches(/>\s*(?:Submit|Click here|Tap here)\s*</i, code)) {
+        const before = code.slice(0, m.index + 1);
+        const opens = [...matches(buttonTag, before)];
+        const enclosed = opens.some((t) => {
+          if (t[1] === "link") return false;
+          const close = tagEnd(code, t.index + t[0].length);
+          if (close === -1 || close > m.index || code[close - 1] === "/") return false;
+          // Still open at the label? Count same-name tags by depth, so a nested
+          // <Pressable>...</Pressable> does not close the outer one. The text
+          // match starts at a ">", which may end a closing tag, so read through it.
+          const name = t[1].replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+          const segment = code.slice(close + 1, m.index + 1);
+          let depth = 1;
+          for (const tok of matches(new RegExp(`<(/?)${name}(?=[\\s/>])`, "i"), segment)) {
+            if (tok[1]) {
+              if (--depth === 0) return false;
+            } else {
+              const end = tagEnd(segment, tok.index + tok[0].length);
+              if (end !== -1 && segment[end - 1] !== "/") depth++;
+            }
+          }
+          return true;
+        });
+        if (enclosed) hits.push(m.index);
+      }
       // An <input type="submit|button"> carries its label in value=. The tag is read to
       // its real end, so `onClick={() => go()}` or `disabled={n > 0}` does not cut it, and
       // other attributes' quoted values (`title="type=submit"`) are left out.
@@ -3198,7 +3410,9 @@ const rules = [
         }
         return false;
       };
-      for (const m of matches(/\b(?:ElevatedButton|TextButton|OutlinedButton|FilledButton|Button)\s*\(/, code)) {
+      // CupertinoButton, FilledTonalButton and named constructors such as
+      // ElevatedButton.icon are buttons too (#471).
+      for (const m of matches(/\b(?:ElevatedButton|TextButton|OutlinedButton|FilledTonalButton|FilledButton|CupertinoButton|Button)(?:\.\w+)?\s*\(/, code)) {
         if (budget.spent > SCAN_BUDGET) break;
         const open = m.index + m[0].length - 1;
         let end = closeOf(code, open);
@@ -3297,6 +3511,18 @@ const MAX_FILE_CHARS = 1_000_000;
 const stripBom = (text) => (text.charCodeAt(0) === 0xfeff ? text.slice(1) : text);
 const byCode = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 
+// A path with its symlinks resolved, or the path as given when it does not
+// exist. On macOS the temp folder is under /var, a symlink to /private/var, and
+// process.cwd() gives the /private form, so paths are also compared resolved
+// (issue #452).
+function realPath(p) {
+  try {
+    return fs.realpathSync(p);
+  } catch {
+    return p;
+  }
+}
+
 function relativeWithin(dir, file) {
   const rel = path.relative(dir, file);
   return rel === ".." || rel.startsWith(".." + path.sep) || path.isAbsolute(rel) ? null : rel;
@@ -3304,7 +3530,10 @@ function relativeWithin(dir, file) {
 
 function compileIgnorePath(entry, base) {
   const segments = entry.replace(/\\/g, "/").split("/").filter((s) => s && s !== ".");
-  if (path.isAbsolute(entry) || segments.includes("..")) return { anchor: path.resolve(base, entry) };
+  if (path.isAbsolute(entry) || segments.includes("..")) {
+    const anchor = path.resolve(base, entry);
+    return { anchor, realAnchor: realPath(anchor) };
+  }
   if (!segments.length) return null;
   return { segments: segments.map((s) => (s === "**" ? s : /[*?]/.test(s) ? new RegExp(`^${s.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, "[^/]*").replace(/\?/g, "[^/]")}$`) : s)) };
 }
@@ -3321,11 +3550,11 @@ function segmentsMatch(pattern, segments, p, s) {
   return ok && segmentsMatch(pattern, segments, p + 1, s + 1);
 }
 
-function ignoredPath(file, config) {
+function ignoredPath(file, config, real = file) {
   const rel = relativeWithin(config.dir, file);
   const segments = (rel === null ? file : rel).split(/[\\/]/).filter(Boolean);
   return config.ignorePaths.some((p) => {
-    if (p.anchor) return relativeWithin(p.anchor, file) !== null;
+    if (p.anchor) return relativeWithin(p.anchor, file) !== null || relativeWithin(p.realAnchor, real) !== null;
     for (let i = 0; i < segments.length; i++) {
       if (segmentsMatch(p.segments, segments, 0, i)) return true;
     }
@@ -3442,7 +3671,7 @@ function walk(target, opts, out = [], unreadableDirs = []) {
     } else if (entry.isFile()) {
       if (!stackForFile(entry.name)) continue;
       if (!opts.includeTests && (TEST_FILE.test(entry.name) || TEST_FILE_NATIVE.test(entry.name))) continue;
-      if (/\.(?:min|d)\.[cm]?[jt]s$/.test(entry.name)) continue; // .d.mts, .min.cjs, ... too (issue #416)
+      if (/\.(?:min|d)\.[cm]?[jt]s$/i.test(entry.name)) continue; // .d.mts, .min.cjs, .MIN.JS, ... too (issue #416)
       out.push(full);
     }
   }
@@ -3450,14 +3679,42 @@ function walk(target, opts, out = [], unreadableDirs = []) {
 }
 
 const IGNORE_DIRECTIVE_RE = /(?:unslop-anything|unslopovich)-ignore(?:\s+([A-Za-z](?:[\w-]*\w)?(?:(?:\s*,\s*|\s+)[A-Za-z](?:[\w-]*\w)?)*))?/;
-const OWN_COMMENT_LINE_RE = /^\s*(?:\/\/|\/\*|\{\s*\/\*|\*|<!--|#)/;
+// Template comment openers too (issue #502): {{--, {{!, {#, <%#.
+// A line that is ONLY a comment: the comment must close on the line with
+// only whitespace after it (CodeRabbit #537). Content after the closer
+// (e.g. `{# ... #}<p>x</p>`) means the line is not a standalone comment
+// line and must not silence the next line. `//`, `#` and `*` lines have no
+// closer, so the rest of the line is comment by definition.
+const OWN_COMMENT_ONLY_LINE_RE = /^\s*(?:\/\/.*|\/\*.*\*\/|\{\s*\/\*.*\*\/\s*\}|\{\{--.*--\}\}|\{\{!.*\}\}|\{#.*#\}|<%#.*%>|\*.*|<!--.*-->|#.*)\s*$/;
 const OPENING_TAG_LINE_RE = /^\s*<([A-Za-z][\w:.-]*)(?=[\s/<>]|$)/;
+
+// True when the text before a directive ends inside a template comment
+// opened by `opener` and not yet closed by `closer` (CodeRabbit #537).
+function insideTemplateComment(before, opener, closer) {
+  const openAt = before.lastIndexOf(opener);
+  return openAt !== -1 && !before.slice(openAt + opener.length).includes(closer);
+}
 
 function lineMatchesIgnoreDirective(lineText, ruleId) {
   if (!lineText) return false;
   const m = IGNORE_DIRECTIVE_RE.exec(lineText);
   if (!m) return false;
-  return m[1] ? m[1].split(/\s*,\s*|\s+/).includes(ruleId) : /^\s*(?:$|-->|\*\/|--?(?=\s|$)|:)/.test(lineText.slice(m.index + m[0].length));
+  if (m[1]) return m[1].split(/\s*,\s*|\s+/).includes(ruleId);
+  const rest = lineText.slice(m.index + m[0].length);
+  // A bare directive silences the line only when the comment closes right
+  // after it (issue #502): --> and */ join --, : and end-of-line as closers.
+  if (/^\s*(?:$|-->|\*\/|--?(?=\s|$)|:)/.test(rest)) return true;
+  // Template closers (--}}, }}, #}, %>) only count when the directive sits
+  // inside a matching template comment: a bare {{ }} expression is not a
+  // comment, so its }} must not silence the line (CodeRabbit #537). The long
+  // Handlebars comment {{!-- ... --}} needs its own check: an interpolation
+  // example such as {{name}} inside it contains }} which would end the
+  // short {{! test early, even though the comment is still open.
+  const before = lineText.slice(0, m.index);
+  if (/^\s*(?:--}}|}})/.test(rest) && (insideTemplateComment(before, "{{!", "}}") || insideTemplateComment(before, "{{!--", "--}}") || insideTemplateComment(before, "{{--", "--}}"))) return true;
+  if (/^\s*#\}/.test(rest) && insideTemplateComment(before, "{#", "#}")) return true;
+  if (/^\s*%>/.test(rest) && insideTemplateComment(before, "<%#", "%>")) return true;
+  return false;
 }
 
 function skipTypeArguments(text, at) {
@@ -3490,7 +3747,7 @@ function collectIgnoredTagRanges(code, lines, starts) {
   const ranges = [];
   for (let i = 1; i < lines.length; i++) {
     const commentLine = lines[i - 1];
-    if (!OWN_COMMENT_LINE_RE.test(commentLine) || !IGNORE_DIRECTIVE_RE.test(commentLine)) continue;
+    if (!OWN_COMMENT_ONLY_LINE_RE.test(commentLine) || !IGNORE_DIRECTIVE_RE.test(commentLine)) continue;
     const codeLine = code.slice(starts[i], starts[i] + lines[i].length);
     const tagMatch = OPENING_TAG_LINE_RE.exec(codeLine);
     if (!tagMatch) continue;
@@ -3514,7 +3771,7 @@ function collectIgnoredTagRanges(code, lines, starts) {
 function ignoredByComment(lines, line, ruleId, index = -1, tagRanges = null) {
   if (lineMatchesIgnoreDirective(lines[line - 1], ruleId)) return true;
   const previous = lines[line - 2];
-  if (OWN_COMMENT_LINE_RE.test(previous || "") && lineMatchesIgnoreDirective(previous, ruleId)) {
+  if (OWN_COMMENT_ONLY_LINE_RE.test(previous || "") && lineMatchesIgnoreDirective(previous, ruleId)) {
     return true;
   }
   if (index >= 0 && tagRanges) {
@@ -3536,7 +3793,7 @@ function scanSource(text, file, options = {}) {
   const stack = options.stack || stackForFile(file);
   if (!stack) return [];
   if (stack === "xml" && !/<(?:LinearLayout|ConstraintLayout|TextView|FrameLayout|RelativeLayout|manifest|application|shape|gradient|resources|androidx\.|android\.support\.)/.test(text)) return [];
-  const code = blankComments(text, stack);
+  const code = blankComments(blankTemplateComments(text, file), stack);
   const starts = lineStarts(text);
   const lines = text.split("\n");
   const ignoreRules = new Set(options.ignoreRules || []);
@@ -3580,10 +3837,16 @@ function scan(targets, opts = {}) {
   const kindCache = new Map();
   const counted = new Set();
   const reported = new Set();
-  const display = (file) => path.relative(process.cwd(), file) || file;
+  const cwd = process.cwd();
+  const realCwd = realPath(cwd);
+  // The path as given, unless it leaves the current folder only because one
+  // side went through a symlink (issue #452).
+  const display = (file, real) => (relativeWithin(cwd, file) ?? relativeWithin(realCwd, real) ?? path.relative(cwd, file)) || file;
   let filesScanned = 0;
   for (const target of targets) {
     const root = path.resolve(target);
+    const realRoot = realPath(root);
+    const resolved = (file) => realRoot + file.slice(root.length);
     let isDirectory;
     try {
       isDirectory = fs.statSync(root).isDirectory();
@@ -3594,8 +3857,9 @@ function scan(targets, opts = {}) {
     const ignoreRules = [...config.ignoreRules, ...(opts.ignoreRules || [])];
     const unreadableDirs = [];
     for (const file of walk(root, opts, [], unreadableDirs)) {
-      if (ignoredPath(file, config)) continue;
-      const rel = display(file);
+      const real = resolved(file);
+      if (ignoredPath(file, config, real)) continue;
+      const rel = display(file, real);
       let text;
       try {
         text = fs.readFileSync(file, "utf8");
@@ -3607,8 +3871,8 @@ function scan(targets, opts = {}) {
         if (!skipped.includes(rel)) skipped.push(rel);
         continue;
       }
-      if (!counted.has(file)) {
-        counted.add(file);
+      if (!counted.has(rel)) {
+        counted.add(rel);
         filesScanned++;
       }
       const kind = opts.platform || projectKind(path.dirname(file), kindCache);
@@ -3620,7 +3884,8 @@ function scan(targets, opts = {}) {
       }
     }
     for (const dir of unreadableDirs) {
-      if (!unreadable.includes(display(dir))) unreadable.push(display(dir));
+      const rel = display(dir, resolved(dir));
+      if (!unreadable.includes(rel)) unreadable.push(rel);
     }
   }
   findings.sort((a, b) => SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity] || byCode(a.file, b.file) || a.line - b.line);
@@ -3764,7 +4029,7 @@ function toSarif(result) {
   }, null, 2);
 }
 
-const USAGE = `Usage: unslop-anything detect [paths...] [--json | --sarif [file.sarif]] [--platform mobile|web|universal] [--fail-on critical|noticeable|minor] [--ignore rule,rule] [--include-tests] [--list-rules] [--version]
+const USAGE = `Usage: unslop-anything detect [paths...] [--json | --sarif [file.sarif]] [--platform mobile|web|universal] [--fail-on critical|noticeable|minor] [--ignore rule,rule] [--include-tests] [--list-rules] [-v | --version]
 
 Scans mobile and web source for generated-looking UI, website-in-a-phone patterns,
 and accessibility and motion defaults. The platform comes from the nearest
@@ -3780,7 +4045,8 @@ function main(argv) {
     console.log(USAGE);
     return 0;
   }
-  if (args.includes("--version")) {
+  // -v is the short form of --version, as in the installer (issue #478), unless it is the value of an option.
+  if (args.some((arg, i) => (arg === "--version" || arg === "-v") && !["--platform", "--fail-on", "--ignore"].includes(args[i - 1]))) {
     console.log(PACKAGE_VERSION);
     return 0;
   }
