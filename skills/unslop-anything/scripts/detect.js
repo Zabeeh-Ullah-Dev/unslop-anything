@@ -2820,13 +2820,18 @@ const rules = [
       // Social proof without a number is just as unverifiable (#402): "Trusted
       // by the world's best teams", "Join thousands of happy customers", "Used
       // by teams at Google, Meta and Stripe", "Loved by developers everywhere".
-      // The trusted/loved/used branch still needs an audience word after the
-      // phrase, so "Used by the build step" and "Trusted by default" stay quiet,
-      // and the join branch needs thousands, millions or hundreds, so "Join the
-      // waitlist" and "Join our Discord" stay quiet. "world's" accepts a curly
-      // apostrophe too, and every audience word needs a word boundary after it,
-      // so "userspace" stays quiet.
-      const re = /\b(?:trusted|loved|used) by (?:over |more than )?[\d,.]+\s*[kKM]?\+?\s*(?:[A-Za-z]+\s+)?(?:teams|companies|developers|users|customers|people|businesses)\b|\bjoin (?:over |more than )?[\d,.]+\s*[kKM]?\+?\s+(?:[A-Za-z]+\s+)?(?:teams|companies|developers|users|customers|people|businesses|others|creators)\b|\b(?:trusted|loved|used) by (?:the world['\u2019]s (?:best|leading|top)\s+(?:teams|companies|developers|users|customers|people|businesses|creators)\b|(?:thousands|millions) of (?:[A-Za-z]+\s+)?(?:teams|companies|developers|users|customers|people|businesses|creators)\b|teams at\b|developers everywhere\b)|\bjoin (?:thousands|millions|hundreds) of (?:[A-Za-z]+\s+)?(?:teams|companies|developers|users|customers|people|businesses|creators)\b|\b\d+x (?:faster|better|more productive|cheaper)\b|\brated\s+\d+(?:\.\d+)?\s*\/\s*5\b|\b\d\.\d+\s+out of 5\b|\b[1-5]\s+out of 5 stars\b|(?<![★⭐]\uFE0F?)(?:[★⭐]\uFE0F?){4,5}(?![★⭐])/i;
+      // A bare audience word after trusted/loved/used by is enough on its own,
+      // so "Trusted by developers" and "Used by teams to configure X" flag too.
+      // "teams at" is the exception: it only counts when a capitalized
+      // organization name follows, so "Used by teams at the start of each
+      // sprint" stays quiet (checked after the match, since the pattern is
+      // case-insensitive). A phrase with no audience word after it, like "Used
+      // by the build step" or "Trusted by default", still stays quiet, and the
+      // join branch needs thousands, millions or hundreds, so "Join the
+      // waitlist" and "Join our Discord" stay quiet. "world's" accepts a plain,
+      // curly or backslash-escaped apostrophe, and every audience word needs a
+      // word boundary after it, so "userspace" stays quiet.
+      const re = /\b(?:trusted|loved|used) by (?:over |more than )?[\d,.]+\s*[kKM]?\+?\s*(?:[A-Za-z]+\s+)?(?:teams|companies|developers|users|customers|people|businesses)\b|\bjoin (?:over |more than )?[\d,.]+\s*[kKM]?\+?\s+(?:[A-Za-z]+\s+)?(?:teams|companies|developers|users|customers|people|businesses|others|creators)\b|\b(?:trusted|loved|used) by (?:the world(?:\\?['\u2019])s (?:best|leading|top)\s+(?:teams|companies|developers|users|customers|people|businesses|creators)\b|(?:thousands|millions) of (?:[A-Za-z]+\s+)?(?:teams|companies|developers|users|customers|people|businesses|creators)\b|teams at\b|developers everywhere\b|(?:teams(?!\s+at\b)|companies|developers|users|customers|people|businesses|creators)\b)|\bjoin (?:thousands|millions|hundreds) of (?:[A-Za-z]+\s+)?(?:teams|companies|developers|users|customers|people|businesses|creators)\b|\b\d+x (?:faster|better|more productive|cheaper)\b|\brated\s+\d+(?:\.\d+)?\s*\/\s*5\b|\b\d\.\d+\s+out of 5\b|\b[1-5]\s+out of 5 stars\b|(?<![★⭐]\uFE0F?)(?:[★⭐]\uFE0F?){4,5}(?![★⭐])/i;
       const hits = [];
       for (const m of matches(re, code)) {
         // Only the star branch has carve-outs; the numeric claims always count.
@@ -2839,6 +2844,10 @@ const rules = [
           // data-driven rating; it is not itself a claim.
           if (isStarTemplate(code, m)) continue;
         }
+        // "Used by teams at ..." only counts with an organization name after
+        // it; "at the start of each sprint" is ordinary usage, not a claim.
+        // The pattern is case-insensitive, so this check runs on the source.
+        if (/teams at$/i.test(m[0]) && !/^\s+[A-Z]/.test(code.slice(m.index + m[0].length))) continue;
         hits.push(m.index);
       }
       return hits;
