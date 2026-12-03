@@ -130,6 +130,15 @@ test("ignorePaths gives the same result from any directory below the config", ()
   });
 });
 
+test("a target reached through a symlink keeps its own path and ignorePaths (issue #452)", () => {
+  // Issue #452: paths are also compared resolved, but a symlinked target is
+  // still shown and matched by the path it was given.
+  withTree({ "proj/.unslop-anything/config.json": JSON.stringify({ ignorePaths: ["linked/legacy"] }), "elsewhere/b.html": DIV + "\n", "elsewhere/legacy/a.html": DIV + "\n" }, (root) => {
+    fs.symlinkSync(path.join(root, "elsewhere"), path.join(root, "proj", "linked"));
+    assert.deepStrictEqual(filesOf(detect(["linked", "--json"], path.join(root, "proj"))), ["linked/b.html"]);
+  });
+});
+
 test("ignorePaths matches whole path segments only", () => {
   withTree(ignoreConfig(["src/"]), (root) => {
     assert.deepStrictEqual(filesOf(detect([".", "--json"], root)), ["mysrc/c.html"]);
@@ -243,6 +252,17 @@ test("real test and preview files are still skipped", () => {
   });
 });
 
+test("bare Story, Preview and Mock files are scanned, dotted test files still skipped (issue #453)", () => {
+  const scanned = ["Story.tsx", "Preview.tsx", "Mock.ts", "Spec.tsx"];
+  const skipped = ["a.stories.tsx", "a.test.tsx", "home_test.dart", "Tests.swift"];
+  const files = Object.fromEntries([...scanned, ...skipped].map((n) => [n, DIV + "\n"]));
+  withTree(files, (root) => {
+    const result = scannedNames(root);
+    assert.strictEqual(result.count, scanned.length);
+    assert.deepStrictEqual(result.files, scanned.slice().sort());
+  });
+});
+
 const BIG = DIV + "\n" + "<p>a</p>\n".repeat(120000);
 
 test("a file over the size limit is listed in the result and the text output", () => {
@@ -345,9 +365,9 @@ test("a repeated --sarif is an error even without a file", () => {
 
 test("an unknown single-dash option is an error, not a path", () => {
   withTree({ "a.html": DIV + "\n" }, (root) => {
-    const run = detect(["-v", root], root);
+    const run = detect(["-x", root], root);
     assert.strictEqual(run.status, 1);
-    assert.match(run.stderr, /Unknown option -v/);
+    assert.match(run.stderr, /Unknown option -x/);
   });
 });
 
