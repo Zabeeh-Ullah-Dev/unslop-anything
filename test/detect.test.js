@@ -2730,9 +2730,9 @@ test("unverified-claim flags social proof without a number (issue #402)", () => 
   // But "teams at" followed by ordinary usage, not an organization, stays quiet.
   assert.deepStrictEqual(rulesFor("<p>Used by teams at the start of each sprint</p>\n"), []);
   assert.deepStrictEqual(rulesFor("<p>Used by teams at the same time</p>\n"), []);
-  // A bare audience word after trusted/loved/used by flags too, no qualifier needed.
-  assert.deepStrictEqual(rulesFor("<p>Used by teams to configure X</p>\n"), ["unverified-claim"]);
-  assert.deepStrictEqual(rulesFor("<p>Trusted by developers</p>\n"), ["unverified-claim"]);
+  // A bare audience word is ordinary prose, not a claim.
+  assert.deepStrictEqual(rulesFor("<p>Used by teams to configure X</p>\n"), []);
+  assert.deepStrictEqual(rulesFor("<p>This setting is used by developers who self-host.</p>\n"), []);
   // But a phrase with no audience word after it, or a different "join", stays quiet.
   assert.deepStrictEqual(rulesFor("<p>Used by the build step</p>\n"), []);
   assert.deepStrictEqual(rulesFor("<p>Trusted by default</p>\n"), []);
