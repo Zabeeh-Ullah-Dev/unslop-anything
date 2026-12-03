@@ -2371,9 +2371,16 @@ test("unverified-claim flags social proof without a number (issue #402)", () => 
   assert.deepStrictEqual(rulesFor("<p>Trusted by the world's best teams</p>\n"), ["unverified-claim"]);
   // The curly apostrophe form flags too.
   assert.deepStrictEqual(rulesFor("<p>Trusted by the world’s best teams</p>\n"), ["unverified-claim"]);
+  // The backslash-escaped apostrophe form (single-quoted JS string) flags too.
+  assert.deepStrictEqual(rulesFor("<p>Trusted by the world\\'s best teams</p>\n"), ["unverified-claim"]);
   assert.deepStrictEqual(rulesFor("<p>Join thousands of happy customers</p>\n"), ["unverified-claim"]);
   assert.deepStrictEqual(rulesFor("<p>Used by teams at Google, Meta and Stripe</p>\n"), ["unverified-claim"]);
   assert.deepStrictEqual(rulesFor("<p>Loved by developers everywhere</p>\n"), ["unverified-claim"]);
+  // But "teams at" followed by ordinary usage, not an organization, stays quiet.
+  assert.deepStrictEqual(rulesFor("<p>Used by teams at the start of each sprint</p>\n"), []);
+  // A bare audience word after trusted/loved/used by flags too, no qualifier needed.
+  assert.deepStrictEqual(rulesFor("<p>Used by teams to configure X</p>\n"), ["unverified-claim"]);
+  assert.deepStrictEqual(rulesFor("<p>Trusted by developers</p>\n"), ["unverified-claim"]);
   // But a phrase with no audience word after it, or a different "join", stays quiet.
   assert.deepStrictEqual(rulesFor("<p>Used by the build step</p>\n"), []);
   assert.deepStrictEqual(rulesFor("<p>Trusted by default</p>\n"), []);
