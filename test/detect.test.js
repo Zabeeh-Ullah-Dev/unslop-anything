@@ -46,6 +46,13 @@ test("UIKit slop is caught", () => {
   }
 });
 
+test("back-gesture flags a force-unwrapped interactivePopGestureRecognizer (issue #461)", () => {
+  const lines = (src, file = "Back.swift") => scanSource(src, file, { kind: "mobile" }).filter((f) => f.rule === "back-gesture").map((f) => f.line);
+  const src = "import UIKit\nfunc a() { navigationController!.interactivePopGestureRecognizer!.isEnabled = false }\nfunc b() { navigationController?.interactivePopGestureRecognizer?.isEnabled = false }\nfunc c() { navigationController?.interactivePopGestureRecognizer?.isEnabled = true }\n";
+  assert.deepStrictEqual(lines(src), [2, 3]);
+  assert.deepStrictEqual(lines("navigationController!.interactivePopGestureRecognizer!.isEnabled = falseAlarm\n"), []);
+});
+
 test("Compose slop is caught", () => {
   const found = rulesIn("MainScreen.kt");
   for (const id of ["template-theme", "unvirtualized-list", "nested-cards", "status-dot", "drawer-nav", "back-gesture", "vague-button", "gradient-text", "glow-shadow"]) {
@@ -120,6 +127,15 @@ test("safe-area-off skips multi-line background receivers without hiding contain
   assert.deepStrictEqual(lines("ZStack {\n  Color.black\n    .ignoresSafeArea()\n  VStack {\n    Text(\"Hi\")\n  }\n  .ignoresSafeArea()\n}\n"), [7]);
 });
 
+test("fixed-text-size catches UIFont italic and monospaced system fonts at a fixed size (issue #459)", () => {
+  const linesOf = (src) => scanSource(src, "Fonts.swift", { kind: "mobile" }).filter((f) => f.rule === "fixed-text-size").map((f) => f.line);
+  const fixed = "import UIKit\nlet a = UIFont.italicSystemFont(ofSize: 15)\nlet b = UIFont.monospacedSystemFont(ofSize: 13, weight: .regular)\nlet c = UIFont.monospacedDigitSystemFont(ofSize: 13, weight: .regular)\nlet d = UIFont.systemFont(ofSize: 15)\n";
+  assert.deepStrictEqual(linesOf(fixed), [2, 3, 4, 5]);
+  // Quiet: a scaled font, or a file that already uses UIFontMetrics.
+  assert.deepStrictEqual(linesOf("import UIKit\nlet a = UIFont.italicSystemFont(ofSize: 15)\nlet m = UIFontMetrics(forTextStyle: .body)\n"), []);
+  assert.deepStrictEqual(linesOf("import UIKit\nlet a = UIFont.monospacedSystemFont(ofSize: 13, weight: .regular)\nlabel.adjustsFontForContentSizeCategory = true\n"), []);
+});
+
 test("fixed-text-size skips Swift files that build for macOS only", () => {
   const rulesOf = (src) => scanSource(src, "a.swift").filter((f) => f.rule === "fixed-text-size").map((f) => f.line);
   const text = 'Text("Hi").font(.system(size: 13))\n';
@@ -177,6 +193,101 @@ test("a JSX ignore comment on its own line silences the next line", () => {
   assert.deepStrictEqual(scanSource(src, "a.tsx").map((f) => `${f.rule}:${f.line}`), ["clickable-div:4"]);
   const spaced = "<View>\n  { /* unslop-anything-ignore */ }\n  <div onClick={go}>x</div>\n</View>\n";
   assert.deepStrictEqual(scanSource(spaced, "a.tsx"), []);
+});
+
+test("a template ignore comment on its own line silences the next line (issue #502)", () => {
+  const cases = [
+    ["{{-- unslop-anything-ignore oops-error --}}", "page.blade.php"],
+    ["{# unslop-anything-ignore oops-error #}", "page.twig"],
+    ["{# unslop-anything-ignore oops-error #}", "page.njk"],
+    ["{{!-- unslop-anything-ignore oops-error --}}", "page.hbs"],
+    ["{{! unslop-anything-ignore oops-error }}", "page.hbs"],
+    ["<%# unslop-anything-ignore oops-error %>", "page.ejs"],
+    ["<%# unslop-anything-ignore oops-error %>", "page.html.erb"],
+  ];
+  for (const [comment, file] of cases) {
+    assert.deepStrictEqual(scanSource(`${comment}\n<p>Oops</p>\n`, file, { kind: "web" }), []);
+  }
+  // A bare directive silences everything on the next line, in each syntax.
+  const bare = [
+    ["{{-- unslop-anything-ignore --}}", "page.blade.php"],
+    ["{# unslop-anything-ignore #}", "page.twig"],
+    ["{{!-- unslop-anything-ignore --}}", "page.hbs"],
+    ["{{! unslop-anything-ignore }}", "page.hbs"],
+    ["<%# unslop-anything-ignore %>", "page.ejs"],
+  ];
+  for (const [comment, file] of bare) {
+    assert.deepStrictEqual(scanSource(`${comment}\n<p>Oops</p>\n`, file, { kind: "web" }), []);
+  }
+  // Quiet case alongside: a comment naming a different rule silences nothing.
+  assert.deepStrictEqual(
+    scanSource("{# unslop-anything-ignore img-no-alt #}\n<p>Oops</p>\n", "page.twig", { kind: "web" }).map((f) => `${f.rule}:${f.line}`),
+    ["oops-error:2"],
+  );
+});
+
+test("an ignore comment sharing its line with code does not silence the next line (CodeRabbit #537)", () => {
+  // Content after the closing delimiter means the line is not a standalone
+  // comment line, in each template syntax.
+  const cases = [
+    ["{# unslop-anything-ignore oops-error #}<p>safe</p>", "page.twig"],
+    ["{# unslop-anything-ignore #}<p>safe</p>", "page.twig"],
+    ["{{!-- unslop-anything-ignore oops-error --}}<p>safe</p>", "page.hbs"],
+    ["{{! unslop-anything-ignore oops-error }}<p>safe</p>", "page.hbs"],
+    ["<!-- unslop-anything-ignore oops-error --><p>safe</p>", "page.html"],
+    ["{{-- unslop-anything-ignore oops-error --}}<p>safe</p>", "page.blade.php"],
+    ["<%# unslop-anything-ignore oops-error %><p>safe</p>", "page.ejs"],
+  ];
+  for (const [comment, file] of cases) {
+    assert.deepStrictEqual(
+      scanSource(`${comment}\n<p>Oops</p>\n`, file, { kind: "web" }).map((f) => `${f.rule}:${f.line}`),
+      ["oops-error:2"],
+    );
+  }
+  // Trailing whitespace does not break standalone-comment detection.
+  assert.deepStrictEqual(scanSource("{# unslop-anything-ignore oops-error #}  \n<p>Oops</p>\n", "page.twig", { kind: "web" }), []);
+  // Same for the tag-range path: a comment line with trailing code above a
+  // multi-line opening tag silences nothing inside that tag.
+  const tagRangeRepro = [
+    "export const Hero = () => (",
+    "  <section>",
+    "    {/* unslop-anything-ignore slop-gradient */}<p>safe</p>",
+    "    <div",
+    '      className="bg-gradient-to-r from-purple-500 to-pink-500"',
+    "    >",
+    "      Brand hero",
+    "    </div>",
+    "  </section>",
+    ");",
+  ].join("\n");
+  assert.deepStrictEqual(
+    scanSource(tagRangeRepro, "Hero.tsx").filter((f) => f.rule === "slop-gradient").map((f) => f.line),
+    [5],
+  );
+});
+
+test("a bare template expression is not an ignore comment (CodeRabbit #537)", () => {
+  // {{ }} is an expression, not a comment: it must not silence its line.
+  assert.deepStrictEqual(
+    scanSource("<p>Oops</p> {{ unslop-anything-ignore }}\n", "page.hbs", { kind: "web" }).map((f) => `${f.rule}:${f.line}`),
+    ["oops-error:1"],
+  );
+  assert.deepStrictEqual(
+    scanSource("<p>Oops</p> {{ unslop-anything-ignore }}\n", "page.twig", { kind: "web" }).map((f) => `${f.rule}:${f.line}`),
+    ["oops-error:1"],
+  );
+  // A closed comment earlier on the line does not lend it comment context.
+  assert.deepStrictEqual(
+    scanSource("<p>Oops</p> {{! done }} {{ unslop-anything-ignore }}\n", "page.hbs", { kind: "web" }).map((f) => `${f.rule}:${f.line}`),
+    ["oops-error:1"],
+  );
+  // Real Handlebars comments still silence their own line.
+  assert.deepStrictEqual(scanSource("<p>Oops</p> {{! unslop-anything-ignore }}\n", "page.hbs", { kind: "web" }), []);
+  assert.deepStrictEqual(scanSource("<p>Oops</p> {{!-- unslop-anything-ignore --}}\n", "page.hbs", { kind: "web" }), []);
+  // A bare directive after an interpolation example inside a long
+  // Handlebars comment is still inside that comment (CodeRabbit #537).
+  assert.deepStrictEqual(scanSource("<p>Oops</p> {{!-- e.g. {{name}} unslop-anything-ignore --}}\n", "page.hbs", { kind: "web" }), []);
+  assert.deepStrictEqual(scanSource("{{!-- e.g. {{name}} unslop-anything-ignore --}}\n<p>Oops</p>\n", "page.hbs", { kind: "web" }), []);
 });
 
 test("an ignore comment above a multi-line opening tag silences all lines in that opening tag only", () => {
@@ -275,6 +386,76 @@ test("oops-error ignores log calls and thrown errors", () => {
   assert.deepStrictEqual(scanSource('debugPrint("Oops")\n', "a.dart"), []);
   // Real UI text still flags.
   assert.deepStrictEqual(scanSource('const msg = "Oops, something went wrong";\n', "a.ts").map((f) => f.rule), ["oops-error"]);
+});
+
+test("oops-error ignores Kotlin throw and Timber logs (issue #457)", () => {
+  assert.deepStrictEqual(scanSource('throw IllegalStateException("Something went wrong")\n', "Main.kt"), []);
+  assert.deepStrictEqual(scanSource('Timber.e("Something went wrong")\n', "Main.kt"), []);
+  // Visible UI text still flags.
+  assert.deepStrictEqual(scanSource('Text("Something went wrong")\n', "Main.kt").map((f) => f.rule), ["oops-error"]);
+});
+
+test("oops-error skips error constructor messages (issue #473)", () => {
+  const src = [
+    'const load = () => Promise.reject(new Error("An unexpected error occurred"));',
+    'const parse = () => new ParseError(',
+    '  "An unexpected error occurred",',
+    ');',
+    'onFailure(new Error("An unexpected error occurred"));',
+    'const notice = <p>An unexpected error occurred</p>;',
+    'const err = new Error("failed"); const fallback = <p>Oops!</p>;',
+  ].join("\n");
+  assert.deepStrictEqual(
+    scanSource(src, "ErrorState.tsx").filter((f) => f.rule === "oops-error").map((f) => f.line),
+    [6, 7],
+  );
+});
+
+test("oops-error tracks split constructor keywords and ignores constructor text in strings (issue #473)", () => {
+  const src = [
+    'const rejected = new',
+    '  Error("An unexpected error occurred");',
+    'const err = new Error("Avoid new Error("); const fallback = <p>Oops!</p>;',
+    `const detail = new Error("${"x".repeat(4100)} An unexpected error occurred");`,
+  ].join("\n");
+  assert.deepStrictEqual(
+    scanSource(src, "ErrorState.tsx").filter((f) => f.rule === "oops-error").map((f) => f.line),
+    [3],
+  );
+});
+
+test("oops-error skips Kotlin println and error(), Swift fatalError and Dart log() (issue #640)", () => {
+  // The issue's repro: none of these messages reach the user.
+  assert.deepStrictEqual(scanSource('fun load() {\n    println("Something went wrong loading the feed")\n}\n', "Feed.kt"), []);
+  assert.deepStrictEqual(scanSource('fun cached(): Feed = cache ?: error("Oops, the cache is empty")\n', "Cache.kt"), []);
+  assert.deepStrictEqual(scanSource('guard let url else { fatalError("Something went wrong building the URL") }\n', "Api.swift"), []);
+  assert.deepStrictEqual(scanSource('func load() {\n  preconditionFailure("Something went wrong loading the feed")\n}\n', "Api.swift"), []);
+  assert.deepStrictEqual(scanSource('func load() {\n  assertionFailure("Something went wrong loading the feed")\n}\n', "Api.swift"), []);
+  assert.deepStrictEqual(scanSource('import "dart:developer";\nvoid load() {\n  log("Something went wrong loading the feed");\n}\n', "feed.dart"), []);
+  assert.deepStrictEqual(scanSource('import "dart:developer" as developer;\nvoid load() {\n  developer.log("Something went wrong loading the feed");\n}\n', "feed.dart"), []);
+  // The forms that were already skipped stay skipped.
+  assert.deepStrictEqual(scanSource('fun load() {\n    Log.e(TAG, "Something went wrong loading the feed")\n}\n', "Feed2.kt"), []);
+  assert.deepStrictEqual(scanSource('func load() {\n    print("Something went wrong loading the feed")\n}\n', "Feed.swift"), []);
+  // welcome-back uses the same helper, so it gets the fix too.
+  assert.deepStrictEqual(scanSource('fun load() {\n    println("Welcome back, Sara")\n}\n', "Feed.kt"), []);
+  // Near misses stay reported: a toast error and a bare error() in JS are UI,
+  // and so is Text(...) in Swift and Compose.
+  assert.deepStrictEqual(
+    scanSource('const { error } = useToast(); error("Something went wrong")\n', "Toast.ts").map((f) => f.rule),
+    ["oops-error"],
+  );
+  assert.deepStrictEqual(
+    scanSource('toast.error("Something went wrong")\n', "Toast.ts").map((f) => f.rule),
+    ["oops-error"],
+  );
+  assert.deepStrictEqual(
+    scanSource('Text("Something went wrong")\n', "Feed.swift").map((f) => f.rule),
+    ["oops-error"],
+  );
+  assert.deepStrictEqual(
+    scanSource('Text("Something went wrong")\n', "Feed.kt").map((f) => f.rule),
+    ["oops-error"],
+  );
 });
 
 test("oops-error flags Whoops but not loops or hoops", () => {
@@ -377,6 +558,26 @@ test("buzzword-copy flags common filler from issue #405", () => {
   // is a camelCase identifier, not the hyphenated adjective.
   assert.deepStrictEqual(buzz("function streamline(items) {}\n", "a.ts"), []);
   assert.deepStrictEqual(buzz("const allInOne = true;\n", "a.ts"), []);
+});
+
+test("buzzword-copy skips all-in-one inside identifiers, not copy (issue #475)", () => {
+  // Issue #475: all-in-one in a URL slug, a class name, an i18n key or a CSS
+  // selector is an identifier, never copy shown to a user.
+  const buzz = (src, file) => scanSource(src, file).filter((f) => f.rule === "buzzword-copy").map((f) => f.line);
+  const page = [
+    '<a href="/products/all-in-one">Bundle</a>',
+    '<div class="all-in-one-card">x</div>',
+    '<p>{{ t("pricing.all-in-one") }}</p>',
+    "<p>Everything you need, all in one place.</p>",
+  ].join("\n") + "\n";
+  assert.deepStrictEqual(buzz(page, "page.html"), [4]);
+  assert.deepStrictEqual(buzz(".all-in-one-card { padding: 8px; }\n", "page.css"), []);
+  assert.deepStrictEqual(buzz('export const C = () => <div className="all-in-one-card">x</div>;\n', "c.tsx"), []);
+  // Near misses: the phrase as copy still fires.
+  assert.deepStrictEqual(buzz("<p>The all-in-one workspace for your team</p>\n", "Hero.tsx"), [1]);
+  assert.deepStrictEqual(buzz("<p>Your all in one platform</p>\n", "Hero.tsx"), [1]);
+  assert.deepStrictEqual(buzz("<p>One app. All-in-one.</p>\n", "Hero.tsx"), [1]);
+  assert.deepStrictEqual(buzz("<p>Notes, tasks and chat, all-in-one. Free.</p>\n", "Hero.tsx"), [1]);
 });
 
 test("ignore comments from before the rename still work", () => {
@@ -697,6 +898,29 @@ test("Less stylesheets are scanned like CSS", () => {
   assert.deepStrictEqual(scanSource(less, "styles.scss").map((f) => f.rule), ["hover-only", "transition-all", "hover-scale"]);
 });
 
+test("vague-button leaves Submit in headings and plain text alone (issue #501)", () => {
+  const rulesFor = (src, kind = "web") => scanSource(src, "a.tsx", { kind }).map((f) => f.rule);
+  // The issue's repro: not a button or link, so quiet.
+  assert.deepStrictEqual(rulesFor("<h1>Submit</h1>\n<p>Share a link with the community.</p>\n"), []);
+  assert.deepStrictEqual(rulesFor("<DialogTitle>Submit</DialogTitle>\n"), []);
+  assert.deepStrictEqual(rulesFor("<Text style={styles.title}>Submit</Text>\n", "mobile"), []);
+  // A closed button before the heading does not enclose it.
+  assert.deepStrictEqual(rulesFor('<button type="button">Send order</button>\n<h2>Submit</h2>\n'), []);
+  assert.deepStrictEqual(rulesFor('<head><link rel="stylesheet" href="a.css"></head>\n<h1>Submit</h1>\n'), []);
+  // Text right after a closed button is outside it.
+  assert.deepStrictEqual(rulesFor("<div><button>Save</button>Submit</div>\n"), []);
+  // A nested button of the same kind does not close the outer one.
+  assert.deepStrictEqual(rulesFor("<Pressable><Pressable><Text>Cancel</Text></Pressable><Text>Submit</Text></Pressable>\n", "mobile"), ["vague-button"]);
+  // Still flagged inside a button or link, including a nested label.
+  assert.deepStrictEqual(rulesFor("<button>Submit</button>\n"), ["vague-button"]);
+  assert.deepStrictEqual(rulesFor("<Button>Submit</Button>\n"), ["vague-button"]);
+  assert.deepStrictEqual(rulesFor("<Pressable onPress={send}><Text>Submit</Text></Pressable>\n", "mobile"), ["vague-button"]);
+  assert.deepStrictEqual(rulesFor('<a href="/docs">Click here</a>\n'), ["vague-button"]);
+  assert.deepStrictEqual(rulesFor("<el-button>Submit</el-button>\n"), ["vague-button"]);
+  assert.deepStrictEqual(rulesFor("<v-btn>Submit</v-btn>\n"), ["vague-button"]);
+  assert.deepStrictEqual(rulesFor("<TouchableOpacity onPress={go}>\n  <Text>Tap here</Text>\n</TouchableOpacity>\n", "mobile"), ["vague-button"]);
+});
+
 test("vague-button catches Swift, Compose and Flutter buttons", () => {
   assert.deepStrictEqual(scanSource('Button("Submit") { save() }', "a.swift").map((f) => f.rule), ["vague-button"]);
   assert.deepStrictEqual(scanSource('Button(onClick = {}) { Text("Submit") }', "a.kt").map((f) => f.rule), ["vague-button"]);
@@ -714,6 +938,16 @@ test("vague-button catches Swift, Compose and Flutter buttons", () => {
   assert.deepStrictEqual(scanSource('Text("Save address")', "a.kt"), []);
 });
 
+test("vague-button catches CupertinoButton, FilledTonalButton and ElevatedButton.icon (issue #471)", () => {
+  const lines = (src, file) => scanSource(src, file).filter((f) => f.rule === "vague-button").map((f) => f.line);
+  assert.deepStrictEqual(lines("Widget a() => CupertinoButton(onPressed: save, child: Text('Submit'));\n", "a.dart"), [1]);
+  assert.deepStrictEqual(lines("Widget b() => ElevatedButton.icon(onPressed: save, icon: Icon(Icons.send), label: Text('Submit'));\n", "a.dart"), [1]);
+  assert.deepStrictEqual(lines('@Composable\nfun Form() {\n  FilledTonalButton(onClick = { save() }) { Text("Submit") }\n}\n', "a.kt"), [3]);
+  // Specific labels and a bare Text("Submit") stay quiet.
+  assert.deepStrictEqual(lines("Widget c() => CupertinoButton(child: Text('Save address'));\n", "a.dart"), []);
+  assert.deepStrictEqual(lines('Text("Submit")\n', "a.kt"), []);
+});
+
 test("vague-button catches SwiftUI trailing-closure Button { ... } label: { ... }", () => {
   const lines = (src) => scanSource(src, "a.swift").filter((f) => f.rule === "vague-button").map((f) => f.line);
   assert.deepStrictEqual(lines('Button {\n  save()\n} label: {\n  Text("Submit")\n}\n'), [1]);
@@ -727,6 +961,18 @@ test("vague-button catches SwiftUI trailing-closure Button { ... } label: { ... 
   // and a lowercase helper like label("Submit") is not SwiftUI's Label view.
   assert.deepStrictEqual(lines('struct Button {\n  let title = Text("Submit")\n}\n'), []);
   assert.deepStrictEqual(lines('Button("Save") { label("Submit") }\n'), []);
+});
+
+test("vague-button reads a UIKit setTitle label (issue #567)", () => {
+  const lines = (src) => scanSource(src, "CheckoutViewController.swift", { kind: "mobile" }).filter((f) => f.rule === "vague-button").map((f) => f.line);
+  assert.deepStrictEqual(lines('override func viewDidLoad() {\n  submitButton.setTitle("Submit", for: .normal)\n}\n'), [2]);
+  assert.deepStrictEqual(lines('button.setTitle("Click here", for: .normal)\n'), [1]);
+  assert.deepStrictEqual(lines('button.setTitle("Tap here", for: [])\n'), [1]);
+  assert.deepStrictEqual(lines('button.setTitle("SUBMIT", for: .highlighted)\n'), [1]);
+  // A specific label, a localized string and a variable stay quiet.
+  assert.deepStrictEqual(lines('button.setTitle("Submit order", for: .normal)\n'), []);
+  assert.deepStrictEqual(lines('button.setTitle(NSLocalizedString("submit", comment: ""), for: .normal)\n'), []);
+  assert.deepStrictEqual(lines("button.setTitle(title, for: .normal)\n"), []);
 });
 
 test("vague-button reads the value of a submit or button input (issue #145)", () => {
@@ -886,6 +1132,74 @@ test("reduced-motion flags animations with no prefers-reduced-motion fallback (i
     reducedOnly('// useReducedMotion()\nconst label = "useReducedMotion()";\nexport const X = () => <div className="animate-bounce" />;\n', "Hero.tsx").map((f) => f.rule),
     ["reduced-motion"],
   );
+});
+
+test("reduced-motion leaves plain CSS spinners alone like animate-spin (issue #580)", () => {
+  const rules = (src, file) => scanSource(src, file).map((f) => f.rule);
+  const reduced = (src, file) => scanSource(src, file).filter((f) => f.rule === "reduced-motion").map((f) => f.line);
+  // Issue repro: a CSS spinner matches Tailwind animate-spin (quiet); a bounce badge still flags.
+  const spinner = ".spinner { animation: spin 1s linear infinite; }\n@keyframes spin { to { transform: rotate(360deg); } }\n";
+  assert.deepStrictEqual(rules(spinner, "spinner.css"), []);
+  assert.deepStrictEqual(rules('<div className="h-4 w-4 animate-spin rounded-full border-2" />\n', "Spinner.tsx"), []);
+  const badge = ".badge { animation: bounce 1s infinite; }\n@keyframes bounce { 50% { transform: translateY(-4px); } }\n";
+  assert.deepStrictEqual(rules(badge, "badge.css"), ["decorative-pulse", "reduced-motion"]);
+  // Other loading selectors and their keyframes stay quiet too.
+  assert.deepStrictEqual(rules(".loader { animation: spin 1s linear infinite; }\n@keyframes spin { to { transform: rotate(360deg); } }\n", "a.css"), []);
+  assert.deepStrictEqual(rules(".loading-dots { animation: loading 1s infinite; }\n@keyframes loading { 50% { opacity: 0.4; } }\n", "a.css"), []);
+  assert.deepStrictEqual(rules(".skeleton { animation: shimmer 1.2s linear infinite; }\n@keyframes shimmer { to { background-position: -200% 0; } }\n", "a.css"), []);
+  // A spinner plus another animation still reports once, at the other animation.
+  assert.deepStrictEqual(reduced(`${spinner}${badge}`, "mixed.css"), [3]);
+  // Near misses: selector is not a loader, or the selector list mixes in a non-loading member.
+  assert.deepStrictEqual(reduced(".card { animation: spin-in 0.3s; }\n", "a.css"), [1]);
+  assert.deepStrictEqual(reduced(".spinner, .card { animation: spin 1s linear infinite; }\n", "a.css"), [1]);
+});
+
+test("reduced-motion covers a CSS spinner written with animation-name (issue #625)", () => {
+  const reduced = (src, file) => scanSource(src, file).filter((f) => f.rule === "reduced-motion").map((f) => f.line);
+  // Issue repro: the longhand names a spinner's keyframes and stays quiet; `none` does not claim them.
+  const spin = `.spinner {
+  animation-name: spin;
+  animation-duration: 1s;
+  animation-iteration-count: infinite;
+}
+@keyframes spin {
+  to { transform: rotate(360deg); }
+}
+`;
+  const none = `.spinner {
+  animation-name: none;
+  animation-duration: 1s;
+}
+@keyframes spin {
+  to { transform: rotate(360deg); }
+}
+`;
+  assert.deepStrictEqual(reduced(spin, "a.css"), []);
+  assert.deepStrictEqual(reduced(none, "a.css"), [5]);
+  // A quoted name and a comma list both attach the keyframes to the spinner.
+  const quoted = `.spinner {
+  animation-name: "spin";
+  animation-duration: 1s;
+  animation-iteration-count: infinite;
+}
+@keyframes spin {
+  to { transform: rotate(360deg); }
+}
+`;
+  const list = `.spinner {
+  animation-name: spin, fade;
+  animation-duration: 1s;
+  animation-iteration-count: infinite;
+}
+@keyframes spin {
+  to { transform: rotate(360deg); }
+}
+@keyframes fade {
+  to { opacity: 0.4; }
+}
+`;
+  assert.deepStrictEqual(reduced(quoted, "a.css"), []);
+  assert.deepStrictEqual(reduced(list, "a.css"), []);
 });
 
 test("slop-gradient reads Android #AARRGGBB colors", () => {
@@ -1068,6 +1382,9 @@ test("slop-gradient reads only the gradient's own colors (issue #67)", () => {
     ["val bg = Brush.verticalGradient(listOf(Color.White, Color.LightGray))\nval accent = Color(0xFF7C3AED)\n", "a.kt"],
     ['const g = ctx.createLinearGradient(0, 0, 200, 0);\ng.addColorStop(0, "#ffffff");\ng.addColorStop(1, "#f4f4f5");\nctx.strokeStyle = "#7c3aed";\n', "a.js"],
   ];
+  notStops.push(["import UIKit\nlet layer = CAGradientLayer()\nfunc setup() { layer.colors = [UIColor.systemGray.cgColor, UIColor.white.cgColor] }\n", "Layer.swift"]); // issue #468
+  notStops.push(["import UIKit\nlet gradient: CAGradientLayer = CAGradientLayer()\nfunc setup() { gradient.colors = [UIColor.systemGray.cgColor, UIColor.white.cgColor] }\n", "TypedQuiet.swift"]);
+  notStops.push(["import UIKit\nfinal class V { let gradient = CAGradientLayer()\n  func setup() { other.gradient.colors = [UIColor.systemPurple.cgColor, UIColor.systemPink.cgColor] } }\n", "OtherRecv.swift"]);
   for (const [src, file] of notStops) assert.deepStrictEqual(gradientLines(src, file), [], src);
   // Purple stops wherever a gradient keeps them stay flagged: in the call, the
   // element's props, SVG <stop> children, or the canvas and Android calls that
@@ -1090,6 +1407,11 @@ test("slop-gradient reads only the gradient's own colors (issue #67)", () => {
     ['const g =\n  ctx.createLinearGradient(0, 0, 1, 0);\ng.addColorStop(0, "#7c3aed");\n', "a.js", [2]],
     // Another gradient built before this one's stops are added.
     ['const a = ctx.createLinearGradient(0, 0, 1, 0);\nconst b = ctx.createLinearGradient(0, 0, 1, 0);\na.addColorStop(0, "#7c3aed");\nb.addColorStop(0, "#ffffff");\n', "a.js", [1]],
+    // UIKit CAGradientLayer keeps its colors on the variable (issue #468).
+    ["import UIKit\nlet layer = CAGradientLayer()\nfunc setup() { layer.colors = [UIColor.systemPurple.cgColor, UIColor.systemPink.cgColor] }\n", "Layer.swift", [2]],
+    // A typed declaration and a self. receiver (review of #522).
+    ["import UIKit\nlet gradient: CAGradientLayer = CAGradientLayer()\nfunc setup() { gradient.colors = [UIColor.systemPurple.cgColor, UIColor.systemPink.cgColor] }\n", "Typed.swift", [2]],
+    ["import UIKit\nfinal class V { let gradient = CAGradientLayer()\n  func setup() { self.gradient.colors = [UIColor.systemPurple.cgColor, UIColor.systemPink.cgColor] } }\n", "SelfRecv.swift", [2]],
     // A colors assignment that spans lines.
     ["val d = GradientDrawable()\nd.colors = intArrayOf(\n  0xFF7C3AED.toInt()\n)\n", "a.kt", [1]],
     // A reassigned variable: each gradient keeps only its own stops.
@@ -1119,6 +1441,111 @@ test("gradient-text flags text brushes only, not gradient backgrounds (issue #66
   assert.deepStrictEqual(scanSource(spanStyle, "a.kt").map((f) => f.rule), ["gradient-text"]);
   const copied = "Text(\"Hi\", style = MaterialTheme.typography.headlineLarge.copy(brush = Brush.linearGradient(listOf(Color.Red, Color.Blue))))\n";
   assert.deepStrictEqual(scanSource(copied, "a.kt").map((f) => f.rule), ["gradient-text"]);
+});
+
+test("gradient-text flags a text brush kept in a val (issue #577)", () => {
+  const declared = "val gradient = Brush.linearGradient(listOf(Color(0xFF2563EB), Color(0xFF0891B2)))\n";
+  const byName = "Text(\"Hello\", style = TextStyle(brush = gradient))\n";
+  assert.deepStrictEqual(scanSource(declared + byName, "Hero.kt", { kind: "mobile" }).map((f) => f.rule), ["gradient-text"]);
+  const remembered = "val gradient = remember { Brush.linearGradient(listOf(Color(0xFF2563EB), Color(0xFF0891B2))) }\n";
+  assert.deepStrictEqual(scanSource(remembered + byName, "Hero.kt", { kind: "mobile" }).map((f) => f.rule), ["gradient-text"]);
+  const copied = "Text(\"Hi\", style = headline.copy(brush = gradient))\n";
+  assert.deepStrictEqual(scanSource(declared + copied, "Hero.kt", { kind: "mobile" }).map((f) => f.rule), ["gradient-text"]);
+  // Quiet: a gradient background with the same val, a solid brush, and no matching val.
+  const background = "Box(Modifier.background(brush = gradient))\n";
+  assert.deepStrictEqual(scanSource(declared + background, "Hero.kt", { kind: "mobile" }), []);
+  const solid = "val solid = SolidColor(Color.Blue)\nText(\"Hello\", style = TextStyle(brush = solid))\n";
+  assert.deepStrictEqual(scanSource(solid, "Hero.kt", { kind: "mobile" }), []);
+  assert.deepStrictEqual(scanSource(byName, "Hero.kt", { kind: "mobile" }), []);
+});
+
+test("gradient-text resolves typed brush declarations in their lexical scope", () => {
+  const source = `fun gradientTitle() {
+  val gradient: Brush = Brush.linearGradient(listOf(Color.Red, Color.Blue))
+  Text("Gradient", style = TextStyle(brush = gradient))
+}
+fun solidTitle() {
+  val gradient: Brush = SolidColor(Color.Blue)
+  Text("Solid", style = TextStyle(brush = gradient))
+}
+`;
+  assert.deepStrictEqual(scanSource(source, "Hero.kt", { kind: "mobile" }).map((f) => f.rule), ["gradient-text"]);
+});
+
+test("gradient-text respects a shadowed brush within and after its block", () => {
+  const source = `fun title() {
+  val gradient = remember { Brush.linearGradient(listOf(Color.Red, Color.Blue)) }
+  run {
+    val gradient: Brush = SolidColor(Color.Blue)
+    Text("Solid", style = TextStyle(brush = gradient))
+  }
+  Text("Gradient", style = TextStyle(brush = gradient))
+}
+`;
+  assert.deepStrictEqual(scanSource(source, "Hero.kt", { kind: "mobile" }).map((f) => f.line), [7]);
+});
+
+test("gradient-text detects JavaScript background clip properties (issue #576)", () => {
+  const flagged = [
+    '<Typography sx={{ WebkitBackgroundClip: "text" }}>Ship faster</Typography>\n',
+    "<h1 style={{ backgroundClip: \"text\" }}>Ship faster</h1>\n",
+    "<h1 style={{ backgroundClip: 'text' }}>Ship faster</h1>\n",
+    "<h1 style={{ backgroundClip: `text` }}>Ship faster</h1>\n",
+    '<Typography sx={{ "WebkitBackgroundClip": "text" }}>Ship faster</Typography>\n',
+    '<Typography sx={{ "-webkit-background-clip": "text" }}>Ship faster</Typography>\n',
+    '<Typography sx={{ "backgroundClip": "text" }}>Ship faster</Typography>\n',
+    '<h1 style={{ note: \'backgroundClip: "text",\', backgroundClip: "text" }} />\n',
+    '<h1 css={{ WebkitBackgroundClip: "text" }}>Ship faster</h1>\n',
+    'const Title = styled.h1({ "-webkit-background-clip": "text" });\n',
+    'const heroTitle = { backgroundClip: "text", color: "transparent" };\n',
+    '<Box sx={{ "& .title": { backgroundClip: "text" } }} />\n',
+  ];
+
+  for (const source of flagged) {
+    assert.deepStrictEqual(
+      scanSource(source, "Hero.tsx").filter((f) => f.rule === "gradient-text").map((f) => f.rule),
+      ["gradient-text"],
+      source,
+    );
+  }
+
+  const quiet = [
+    '<h1 style={{ backgroundClip: "padding-box" }}>Title</h1>\n',
+    '<h1 style={{ backgroundClip: "border-box" }}>Title</h1>\n',
+    '<h1 style={{ textBackgroundClip: "text" }}>Title</h1>\n',
+    '<h1 style={{ backgroundClip: "text something" }} />\n',
+    'const textBackgroundClip = "text";\n',
+  ];
+
+  for (const source of quiet) {
+    assert.deepStrictEqual(
+      scanSource(source, "Hero.tsx").filter((f) => f.rule === "gradient-text"),
+      [],
+      source,
+    );
+  }
+
+  // A JSX-looking sequence in a JavaScript string must not hide real JSX.
+  const afterString = 'const hint = "<X {";\nconst Hero = () => <h1 style={{ backgroundClip: \'text\' }} />;\n';
+  assert.deepStrictEqual(
+    scanSource(afterString, "Hero.tsx").filter((f) => f.rule === "gradient-text").map((f) => f.line),
+    [2],
+  );
+
+  // Report the property's line, not the opening JSX tag's line.
+  const multiline = '<h1 style={{\n  color: "red",\n  backgroundClip: "text",\n}} />\n';
+  assert.deepStrictEqual(
+    scanSource(multiline, "Hero.tsx").filter((f) => f.rule === "gradient-text").map((f) => f.line),
+    [3],
+  );
+});
+
+test("gradient-text bounds scanning of unterminated JSX tag candidates", () => {
+  const source = "<X ".repeat(30_000);
+  assert.deepStrictEqual(
+    scanSource(source, "Hero.tsx").filter((f) => f.rule === "gradient-text"),
+    [],
+  );
 });
 
 test("gradient-text flags Flutter text painted with a gradient shader (issue #147)", () => {
@@ -1165,6 +1592,18 @@ test("gradient-text flags Flutter text painted with a gradient shader (issue #14
   const wideStart = Date.now();
   assert.deepStrictEqual(lines(wide), []);
   assert.ok(Date.now() - wideStart < 200, `took ${Date.now() - wideStart} ms`);
+});
+
+test("decorative-pulse reads a long stylesheet line with no braces in linear time (issue #609)", () => {
+  const pulse = rules.find((r) => r.id === "decorative-pulse");
+  const find = (code) => pulse.find({ code: blankComments(code, "css"), stack: "css", file: "a.css" });
+  const started = Date.now();
+  assert.deepStrictEqual(find("a ".repeat(50000)), []);
+  assert.ok(Date.now() - started < 500, `took ${Date.now() - started} ms`);
+  // Real pulsing rules are still flagged, with or without a preceding rule.
+  const rule = ".dot { animation: pulse 2s infinite; }\n@keyframes pulse { 0% { opacity: 1; } 50% { opacity: .5; } }\n";
+  assert.strictEqual(find(rule).length, 1);
+  assert.strictEqual(find(`a { color: red; }\n${rule}`).length, 1);
 });
 
 test("0xRRGGBB colors are read alongside 0xFFRRGGBB", () => {
@@ -1244,6 +1683,73 @@ test("welcome-back catches time-of-day and hello greetings (issue #406)", () => 
   // Without a name after the comma, the new greetings stay quiet.
   assert.deepStrictEqual(scanSource("<h1>Good morning</h1>\n", "a.tsx"), []);
   assert.deepStrictEqual(scanSource("<h1>Hello</h1>\n", "a.tsx"), []);
+});
+
+test("welcome-back stays quiet for non-names, self-introductions and log calls (issue #474)", () => {
+  // Issue #474: only the real greeting on line 5 greets a returning user.
+  const src =
+    "<h1>Hello, World!</h1>\n" +
+    "<h2>Hi, I'm Kam</h2>\n" +
+    "<p>Hi, there.</p>\n" +
+    '<script>console.log("Hello, World!");</script>\n' +
+    "<p>Welcome back, Sarah!</p>\n";
+  assert.deepStrictEqual(scanSource(src, "index.html").map((f) => f.rule), ["welcome-back"]);
+  // Each quiet line on its own stays quiet.
+  assert.deepStrictEqual(scanSource("<h1>Hello, World!</h1>\n", "a.tsx"), []);
+  assert.deepStrictEqual(scanSource("<h2>Hi, I'm Kam</h2>\n", "a.tsx"), []);
+  assert.deepStrictEqual(scanSource("<h2>Hi, I am Kam</h2>\n", "a.tsx"), []);
+  assert.deepStrictEqual(scanSource("<p>Hi, there.</p>\n", "a.tsx"), []);
+  assert.deepStrictEqual(scanSource("<p>Hello, everyone</p>\n", "a.tsx"), []);
+  assert.deepStrictEqual(scanSource("<p>Welcome back, all</p>\n", "a.tsx"), []);
+  assert.deepStrictEqual(scanSource('console.log("Hello, Sarah!");\n', "a.ts"), []);
+  // Near misses: a real name still fires, with or without an expression.
+  assert.deepStrictEqual(scanSource("<h1>Hello, Sarah!</h1>\n", "a.tsx").map((f) => f.rule), ["welcome-back"]);
+  assert.deepStrictEqual(scanSource("<h1>Hi, {name}</h1>\n", "a.tsx").map((f) => f.rule), ["welcome-back"]);
+});
+
+test("welcome-back catches a plain Welcome with a name and greetings without a comma (issue #568)", () => {
+  const lines = (src, file = "Home.tsx") =>
+    scanSource(src, file, { kind: "mobile" }).filter((f) => f.rule === "welcome-back").map((f) => f.line);
+
+  // "Welcome, {name}" in every name form the comma branch accepts.
+  for (const [src, file] of [
+    ["<h1>Welcome, {user.firstName}!</h1>\n", "Home.tsx"],
+    ["<h1>{`Welcome, ${user.name}`}</h1>\n", "Home.tsx"],
+    ['Text("Welcome, \\(user.name)")\n', "HomeView.swift"],
+    ['Text("Welcome, $name")\n', "Home.kt"],
+    ['val greeting = String.format("Welcome, %1$s", name)\n', "Home.kt"],
+    ["<h1>Welcome, <%= user.name %></h1>\n", "home.html.erb"],
+    ["<h1>Welcome, Sarah!</h1>\n", "Home.tsx"],
+    ["<h1>Welcome, Mary Jane</h1>\n", "Home.tsx"],
+  ]) {
+    assert.deepStrictEqual(lines(src, file), [1], src);
+  }
+
+  // No comma: only an interpolated name counts, with or without a trailing emoji.
+  for (const [src, file] of [
+    ["<h1>Hi {user.firstName} 👋</h1>\n", "Home.tsx"],
+    ["<h1>{`Hey ${name}`}</h1>\n", "Home.tsx"],
+    ['Text("Hello \\(user.name)")\n', "HomeView.swift"],
+    ["<h1>Welcome {user.firstName}</h1>\n", "Home.tsx"],
+    ['Text("Hi $name 👋🏽")\n', "Home.kt"],
+    ["Text('Hey $name!')\n", "home.dart"],
+  ]) {
+    assert.deepStrictEqual(lines(src, file), [1], src);
+  }
+
+  // Near misses stay quiet.
+  for (const src of [
+    "<h1>Welcome to Acme</h1>\n",
+    "<h1>Welcome, everyone!</h1>\n",
+    "<p>Welcome, {count} new members joined</p>\n",
+    "<h1>Hi there</h1>\n",
+    "<p>Hello world</p>\n",
+    "<p>Hi Sarah</p>\n",
+    'console.log(`Welcome, ${user.name}`);\n',
+    'console.log(`Hi ${user.name}`);\n',
+  ]) {
+    assert.deepStrictEqual(lines(src), [], src);
+  }
 });
 
 test("XML ignore comments work", () => {
@@ -1417,6 +1923,24 @@ test("server-rendered templates are scanned as web", () => {
   }
 });
 
+test("template comments are blanked like HTML comments (issue #472)", () => {
+  const cases = [
+    ["page.blade.php", "{{-- <p>Oops! Something went wrong</p> --}}"],
+    ["page.twig", "{# <p>Oops! Something went wrong</p> #}"],
+    ["page.njk", "{#\n<p>Oops! Something went wrong</p>\n#}"],
+    ["page.hbs", "{{!-- <p>Oops! Something went wrong</p> --}}"],
+    ["page.handlebars", "{{! <p>Oops! Something went wrong</p> }}"],
+    ["page.ejs", "<%# <p>Oops! Something went wrong</p> %>"],
+    ["page.html.erb", "<%# <p>Oops! Something went wrong</p> %>"],
+  ];
+  for (const [file, comment] of cases) {
+    const quiet = scanSource(`${comment}\n<p>Saved.</p>\n`, file).filter((f) => f.rule === "oops-error");
+    assert.deepStrictEqual(quiet, [], file);
+    const loud = scanSource(`${comment}\n<p>Oops! Something went wrong</p>\n`, file).filter((f) => f.rule === "oops-error");
+    assert.deepStrictEqual(loud.map((f) => f.line), [comment.split("\n").length + 1], file);
+  }
+});
+
 test("a directory scan reads server-rendered templates and skips bare .php", () => {
   const root = fs.mkdtempSync(path.join(require("os").tmpdir(), "unslop-templates-"));
   try {
@@ -1457,6 +1981,36 @@ test("clean web fixtures produce no findings", () => {
   assert.deepStrictEqual(findings, []);
 });
 
+test("hover-only detects Tailwind hover reveals on mobile", () => {
+  const samples = [
+    '<span className="opacity-0 group-hover:opacity-100">Delete</span>',
+    '<span className="hidden group-hover:block">Edit</span>',
+    '<span className="invisible peer-hover:visible">More actions</span>',
+  ];
+
+  for (const src of samples) {
+    assert.ok(
+      scanSource(src, "a.tsx", { kind: "mobile" }).some((f) => f.rule === "hover-only"),
+      `expected hover-only for: ${src}`,
+    );
+  }
+});
+
+test("hover-only reports a Tailwind hover reveal on the line of its class attribute", () => {
+  const src = '<div>\n  <span\n    className="opacity-0 group-hover:opacity-100">Delete</span>\n</div>\n';
+  assert.deepStrictEqual(scanSource(src, "a.tsx", { kind: "mobile" }).filter((f) => f.rule === "hover-only").map((f) => f.line), [3]);
+});
+
+test("hover-only ignores ordinary Tailwind hover styles", () => {
+  const src = '<span className="bg-blue-500 hover:bg-blue-600">Edit</span>';
+  assert.deepStrictEqual(scanSource(src, "a.tsx", { kind: "mobile" }).map((f) => f.rule), []);
+});
+
+test("Tailwind hover reveals stay quiet on web projects", () => {
+  const src = '<span className="opacity-0 group-hover:opacity-100">Delete</span>';
+  assert.deepStrictEqual(scanSource(src, "a.tsx", { kind: "web" }).map((f) => f.rule), []);
+});
+
 test("mobile-only rules stay quiet on web projects", () => {
   const found = new Set(scan([path.join(fixtures, "slop", "web")]).findings.map((f) => f.rule));
   assert.ok(!found.has("hover-only"));
@@ -1464,6 +2018,21 @@ test("mobile-only rules stay quiet on web projects", () => {
   assert.deepStrictEqual(scanSource(src, "a.tsx", { kind: "web" }).map((f) => f.rule), []);
   assert.deepStrictEqual(scanSource(src, "a.tsx", { kind: "mobile" }).map((f) => f.rule).sort(), ["drawer-nav", "hover-only"]);
   assert.deepStrictEqual(scanSource(src, "a.tsx", { kind: "universal" }).map((f) => f.rule), ["drawer-nav"]);
+});
+
+test("hover-only does not combine classes from separate elements", () => {
+  const src = `
+    <span className="opacity-0">Delete</span>
+    <span className="group-hover:opacity-100">Actions</span>
+  `;
+  assert.deepStrictEqual(scanSource(src, "a.tsx", { kind: "mobile" }).map((f) => f.rule), []);
+});
+
+test("hover-only stays quiet when :hover sits inside @media (hover: hover) (issue #455)", () => {
+  const lines = (src) => scanSource(src, "a.css", { kind: "mobile" }).filter((f) => f.rule === "hover-only").map((f) => f.line);
+  assert.deepStrictEqual(lines("@media (hover: hover) {\n  .row:hover { color: blue; }\n}\n"), []);
+  assert.deepStrictEqual(lines("@media (hover:hover) {\n  .row:hover { color: blue; }\n}\n"), []);
+  assert.deepStrictEqual(lines(".row:hover { color: blue; }\n"), [1]);
 });
 
 test("--platform overrides the detected project kind", () => {
@@ -1570,6 +2139,15 @@ test("img-no-alt flags shadcn/Radix AvatarImage and Avatar.Image without alt, an
   assert.deepStrictEqual(rulesFor("<AvatarFallback>KY</AvatarFallback>\n"), []);
 });
 
+test("img-no-alt ignores react-native-paper Avatar.Image with source instead of src (issue #479)", () => {
+  const rulesFor = (src) => scanSource(src, "a.tsx").map((f) => f.rule);
+  assert.deepStrictEqual(rulesFor('<Avatar.Image size={24} source={require("../a.png")} />\n'), []);
+  assert.deepStrictEqual(rulesFor('<Avatar.Image size={24} source={require("../a.png")} accessibilityLabel="Profile" />\n'), []);
+  // The Radix Avatar.Image still fires without alt.
+  assert.deepStrictEqual(rulesFor('<Avatar.Image src="/a.png" />\n'), ["img-no-alt"]);
+  assert.deepStrictEqual(rulesFor("<Avatar.Image src={user.avatar} />\n"), ["img-no-alt"]);
+});
+
 test("img-no-alt ignores role=presentation and role=none", () => {
   const rulesFor = (src) => scanSource(src, "a.tsx").map((f) => f.rule);
   assert.deepStrictEqual(rulesFor('<img src="b.png" role="presentation" />\n'), []);
@@ -1577,6 +2155,12 @@ test("img-no-alt ignores role=presentation and role=none", () => {
   assert.deepStrictEqual(rulesFor('<img src="d.png" role={"presentation"} />\n'), []);
   assert.deepStrictEqual(rulesFor("<img src=\"e.png\" role={'none'} />\n"), []);
   assert.deepStrictEqual(rulesFor('<img src="f.png" role="PRESENTATION" />\n'), []);
+  // Unquoted HTML and JSX template-literal roles are decorative too (#399).
+  assert.deepStrictEqual(rulesFor('<img src="b.png" role=presentation />\n'), []);
+  assert.deepStrictEqual(rulesFor("<img src=c.png role=none>\n"), []);
+  assert.deepStrictEqual(rulesFor("<img src=\"d.png\" role={`presentation`} />\n"), []);
+  assert.deepStrictEqual(rulesFor("<img src=\"e.png\" role={`none`} />\n"), []);
+  assert.deepStrictEqual(rulesFor('<img src="decor.png" alt="" />\n'), []);
   assert.deepStrictEqual(rulesFor('<img src="g.png" data-role="presentation" />\n'), ["img-no-alt"]);
   assert.deepStrictEqual(rulesFor('<img src="h.png" role="button" />\n'), ["img-no-alt"]);
   assert.deepStrictEqual(rulesFor('<img src="i.png" />\n'), ["img-no-alt"]);
@@ -1584,6 +2168,118 @@ test("img-no-alt ignores role=presentation and role=none", () => {
   // another attribute's value still need alt text.
   assert.deepStrictEqual(rulesFor('<img src="j.png" role={isDecorative ? "none" : "img"} />\n'), ["img-no-alt"]);
   assert.deepStrictEqual(rulesFor("<img src=\"k.png\" title='role=\"presentation\"' />\n"), ["img-no-alt"]);
+});
+
+test("img-no-alt accepts ARIA names and hidden images (issue #585)", () => {
+  const rulesFor = (attributes, file) =>
+    scanSource(`<img src="photo.png" ${attributes} />\n`, file).map((f) => f.rule);
+
+  for (const [file, attributes] of [
+    ["index.html", 'aria-label="Team photo"'],
+    ["index.html", 'aria-label="&amp;#32;"'],
+    ["index.html", 'aria-label="&#32;Team photo"'],
+    ["index.html", 'aria-labelledby="team-heading"'],
+    ["a.tsx", 'aria-label={"Team photo"}'],
+    ["a.tsx", 'aria-label={"&#32;"}'],
+    ["a.tsx", "aria-labelledby={headingId}"],
+    ["a.vue", ':aria-label="photoLabel"'],
+    ["a.vue", 'v-bind:aria-labelledby="headingId"'],
+    ["a.component.html", '[attr.aria-label]="photoLabel"'],
+    ["a.component.html", '[attr.aria-labelledby]="headingId"'],
+    ["index.html", 'aria-hidden="true"'],
+    ["index.html", "aria-hidden=true"],
+    ["a.tsx", "aria-hidden={true}"],
+    ["a.tsx", "aria-hidden"],
+    ["a.vue", ':aria-hidden="true"'],
+    ["a.component.html", '[attr.aria-hidden]="true"'],
+  ]) {
+    assert.deepStrictEqual(rulesFor(attributes, file), [], `${file}: ${attributes}`);
+  }
+
+  for (const [file, attributes] of [
+    ["index.html", 'aria-label=""'],
+    ["index.html", 'aria-label="   "'],
+    ["index.html", 'aria-label="&#32;"'],
+    ["index.html", 'aria-label="&#x20;"'],
+    ["index.html", 'aria-label="&#32"'],
+    ["index.html", 'aria-label="&nbsp;&Tab;"'],
+    ["index.html", 'aria-labelledby=""'],
+    ["index.html", "aria-label"],
+    ["a.tsx", 'aria-label={""}'],
+    ["a.tsx", "aria-label={null}"],
+    ["a.vue", ":aria-label=\"''\""],
+    ["a.component.html", "[attr.aria-labelledby]=\"''\""],
+    ["index.html", 'aria-hidden="false"'],
+    ["a.tsx", "aria-hidden={false}"],
+    ["a.tsx", "aria-hidden={isHidden}"],
+    ["a.vue", ':aria-hidden="isHidden"'],
+    ["index.html", 'data-aria-label="Acme"'],
+    ["index.html", 'data-aria-hidden="true"'],
+    ["index.html", 'title="aria-label"'],
+    ["index.html", "title='Example aria-label=\"Acme\"'"],
+    ["index.html", "title = aria-hidden"],
+    ["a.tsx", 'title={format("example aria-hidden=true")}'],
+  ]) {
+    assert.deepStrictEqual(rulesFor(attributes, file), ["img-no-alt"], `${file}: ${attributes}`);
+  }
+});
+
+test("img-no-alt reads HTML references in aria-hidden once (issue #585)", () => {
+  const rulesFor = (value) =>
+    scanSource(`<img src="photo.png" aria-hidden="${value}">`, "index.html").map((f) => f.rule);
+
+  assert.deepStrictEqual(rulesFor("&#116;rue"), []);
+  assert.deepStrictEqual(rulesFor("tr&#x75;e"), []);
+  assert.deepStrictEqual(rulesFor("&#102;alse"), ["img-no-alt"]);
+  assert.deepStrictEqual(rulesFor("&amp;#116;rue"), ["img-no-alt"]);
+});
+
+test("img-no-alt checks the value of escaped ARIA strings (issue #585)", () => {
+  const rulesFor = (attributes) =>
+    scanSource(`<img src="photo.png" ${attributes} />`, "a.tsx").map((f) => f.rule);
+
+  for (const attributes of [
+    'aria-label={"\\t"}',
+    "aria-label={'\\n\\x20\\u00a0'}",
+    'aria-labelledby={`\\u{2003}`}',
+    'aria-label={"\\\n"}',
+  ]) {
+    assert.deepStrictEqual(rulesFor(attributes), ["img-no-alt"], attributes);
+  }
+  assert.deepStrictEqual(rulesFor('aria-label={"\\\\t"}'), []);
+  assert.deepStrictEqual(rulesFor('aria-label={"&#32;"}'), []);
+  assert.deepStrictEqual(rulesFor('aria-label={"\\tTeam photo"}'), []);
+  assert.deepStrictEqual(rulesFor('aria-hidden={"tr\\u0075e"}'), []);
+});
+
+test("img-no-alt decodes markup before reading Vue and Angular ARIA bindings (issue #585)", () => {
+  const rulesFor = (attributes, file) =>
+    scanSource(`<img src="photo.png" ${attributes} />`, file).map((f) => f.rule);
+
+  for (const [file, binding] of [
+    ["a.vue", (attr) => ":" + attr],
+    ["a.component.html", (attr) => `[attr.${attr}]`],
+  ]) {
+    for (const [attr, value, expected] of [
+      ["aria-label", "'&#32;'", ["img-no-alt"]],
+      ["aria-label", "&apos;&nbsp;&apos;", ["img-no-alt"]],
+      ["aria-label", "&quot;&bsol;t&quot;", ["img-no-alt"]],
+      ["aria-labelledby", "&#39;&#x20;&#39;", ["img-no-alt"]],
+      ["aria-label", "'&amp;#32;'", []],
+      ["aria-label", "&quot;Team photo&quot;", []],
+      ["aria-hidden", "&#116;rue", []],
+      ["aria-hidden", "&quot;tr&#117;e&quot;", []],
+      ["aria-hidden", "&#102;alse", ["img-no-alt"]],
+      ["aria-hidden", "&quot;&amp;#116;rue&quot;", ["img-no-alt"]],
+    ]) {
+      const attributes = `${binding(attr)}="${value}"`;
+      assert.deepStrictEqual(rulesFor(attributes, file), expected, `${file}: ${attributes}`);
+    }
+  }
+  assert.deepStrictEqual(rulesFor(':aria-label="&quot;&bsol;x20&quot;"', "a.vue"), ["img-no-alt"]);
+  assert.deepStrictEqual(rulesFor('[attr.aria-label]="&quot;&bsol;x20&quot;"', "a.component.html"), []);
+  assert.deepStrictEqual(rulesFor(':aria-hidden="&quot;tr&bsol;x75e&quot;"', "a.vue"), []);
+  assert.deepStrictEqual(rulesFor('[attr.aria-hidden]="&quot;tr&bsol;x75e&quot;"', "a.component.html"), ["img-no-alt"]);
 });
 
 test("clickable-div flags a href-less anchor with onClick", () => {
@@ -1602,6 +2298,18 @@ test("clickable-div flags a href-less anchor with onClick", () => {
   // ...but role alone or tabIndex alone does not excuse it.
   assert.deepStrictEqual(findingsFor('<a onClick={go} role="button">Go</a>\n').map((f) => f.rule), ["clickable-div"]);
   assert.deepStrictEqual(findingsFor('<a onClick={go} tabIndex={0}>Go</a>\n').map((f) => f.rule), ["clickable-div"]);
+});
+
+test("clickable-div treats an Angular anchor with routerLink like one with href (issue #464)", () => {
+  const lines = (src) => scanSource(src, "nav.component.html").filter((f) => f.rule === "clickable-div").map((f) => f.line);
+  // RouterLink sets href on the <a> at render time, so it is a real link.
+  assert.deepStrictEqual(lines('<a routerLink="/settings" (click)="track()">Settings</a>\n'), []);
+  assert.deepStrictEqual(lines(`<a [routerLink]="['/users', id]" (click)="track()">User</a>\n`), []);
+  // Only routerLink itself counts: routerLinkActive and data-routerLink do not set href.
+  assert.deepStrictEqual(lines('<a routerLinkActive="active" (click)="go()">Go</a>\n'), [1]);
+  assert.deepStrictEqual(lines('<a data-routerLink="/x" (click)="go()">Go</a>\n'), [1]);
+  // A div gets no href from routerLink, so it still fires.
+  assert.deepStrictEqual(lines('<div routerLink="/x" (click)="go()">Go</div>\n'), [1]);
 });
 
 test("clickable-div requires both an interactive role and tabIndex on div/span/li/td/tr/img", () => {
@@ -2355,6 +3063,45 @@ test("placeholder-label flags inputs that use a placeholder as their only label"
   assert.deepStrictEqual(rulesFor('<input placeholder="Email" onChange={() => setEmail(v)} />\n'), ["placeholder-label"]);
 });
 
+test("placeholder-label checks shadcn/ui <Input> and <Textarea> (issue #495)", () => {
+  const rulesFor = (src) => scanSource(src, "a.tsx").map((f) => f.rule);
+  // The issue's repro.
+  assert.deepStrictEqual(rulesFor('<Input placeholder="Email" />\n'), ["placeholder-label"]);
+  assert.deepStrictEqual(rulesFor('<Textarea placeholder="Message" />\n'), ["placeholder-label"]);
+  // The same exemptions as the lowercase tags, with shadcn's <Label>.
+  assert.deepStrictEqual(rulesFor('<Input placeholder="Email" aria-label="Email" />\n'), []);
+  assert.deepStrictEqual(rulesFor('<Label htmlFor="email">Email</Label>\n<Input id="email" placeholder="you@example.com" />\n'), []);
+  assert.deepStrictEqual(rulesFor('<Label>Email <Input placeholder="you@example.com" /></Label>\n'), []);
+  assert.deepStrictEqual(rulesFor('<Label htmlFor="name">Name</Label>\n<Input id="email" placeholder="Email" />\n'), ["placeholder-label"]);
+  // HeroUI / Mantine inputs carry their own label prop.
+  assert.deepStrictEqual(rulesFor('<Input label="Email" placeholder="you@example.com" />\n'), []);
+  // "label=" inside another attribute's value is not a label prop.
+  assert.deepStrictEqual(rulesFor('<Input placeholder="Filter by label=value" />\n'), ["placeholder-label"]);
+  // A wrapping <Label> whose attributes hold a comparison still wraps the field.
+  assert.deepStrictEqual(rulesFor('<Label className={count < 1 ? "empty" : "filled"}>Email <Input placeholder="Email" /></Label>\n'), []);
+  assert.deepStrictEqual(rulesFor('<label className={count < 1 ? "empty" : "filled"}>Email <input placeholder="Email" /></label>\n'), []);
+  assert.deepStrictEqual(rulesFor('<FormControl>\n  <FormLabel>Email</FormLabel>\n  <Input placeholder="you@example.com" />\n</FormControl>\n'), []);
+  assert.deepStrictEqual(rulesFor('<Field.Root>\n  <Field.Label>Email</Field.Label>\n  <Input placeholder="you@example.com" />\n</Field.Root>\n'), []);
+  assert.deepStrictEqual(rulesFor('<FormItem>\n  <FormControl>\n    <Input placeholder="Search" />\n  </FormControl>\n</FormItem>\n'), ["placeholder-label"]);
+  assert.deepStrictEqual(rulesFor('<FormControl>\n  <FormLabel>Email</FormLabel>\n  <Input placeholder="you@example.com" />\n  <input type="hidden" name="source" value="signup" />\n</FormControl>\n'), []);
+  assert.deepStrictEqual(rulesFor('<FormControl>\n  <FormLabel>Email</FormLabel>\n  <Input placeholder="Email" />\n  <Input placeholder="Phone" />\n</FormControl>\n'), ["placeholder-label", "placeholder-label"]);
+  assert.deepStrictEqual(rulesFor('<FormControl>\n  <FormLabel>Email</FormLabel>\n  <FormControl>\n    <Input placeholder="Search" />\n  </FormControl>\n  <Input placeholder="you@example.com" />\n</FormControl>\n'), ["placeholder-label", "placeholder-label"]);
+  // Other components whose names start the same way are not inputs.
+  assert.deepStrictEqual(rulesFor('<InputGroup placeholder="Email" />\n<InputOTP placeholder="000000" />\n'), []);
+});
+
+test("placeholder-label accepts Angular Material mat-label inside mat-form-field (issue #563)", () => {
+  const rulesFor = (src) => scanSource(src, "login.component.html", { kind: "web" }).map((f) => f.rule);
+  // The issue's repro: mat-label is the real label; placeholder is only a hint.
+  assert.deepStrictEqual(rulesFor('<mat-form-field>\n  <mat-label>Email</mat-label>\n  <input matInput placeholder="you@example.com" formControlName="email">\n</mat-form-field>\n'), []);
+  assert.deepStrictEqual(rulesFor('<mat-form-field>\n  <mat-label>Notes</mat-label>\n  <textarea matInput placeholder="Optional details"></textarea>\n</mat-form-field>\n'), []);
+  // Near misses still report: no mat-label, or matInput outside any mat-form-field.
+  assert.deepStrictEqual(rulesFor('<mat-form-field>\n  <input matInput placeholder="you@example.com" formControlName="email">\n</mat-form-field>\n'), ["placeholder-label"]);
+  assert.deepStrictEqual(rulesFor('<input matInput placeholder="you@example.com" formControlName="email">\n'), ["placeholder-label"]);
+  // Two placeholder fields in one mat-form-field: same rule as FormItem (only a single field counts).
+  assert.deepStrictEqual(rulesFor('<mat-form-field>\n  <mat-label>Contact</mat-label>\n  <input matInput placeholder="Email">\n  <input matInput placeholder="Phone">\n</mat-form-field>\n'), ["placeholder-label", "placeholder-label"]);
+});
+
 test("unverified-claim allows one adjective between the number and the noun", () => {
   const rulesFor = (src) => scanSource(src, "a.tsx").map((f) => f.rule);
   assert.deepStrictEqual(rulesFor("<p>Join 10,000+ customers</p>\n"), ["unverified-claim"]);
@@ -2363,6 +3110,38 @@ test("unverified-claim allows one adjective between the number and the noun", ()
   assert.deepStrictEqual(rulesFor("<p>Join 10,000 growing businesses</p>\n"), ["unverified-claim"]);
   // A time phrase is not a social-proof claim.
   assert.deepStrictEqual(rulesFor("<p>Join 10 minutes early</p>\n"), []);
+});
+
+test("unverified-claim flags social proof without a number (issue #402)", () => {
+  const rulesFor = (src) => scanSource(src, "a.tsx").map((f) => f.rule);
+  // The issue's repro: all four lines are social proof with no number to check.
+  assert.deepStrictEqual(rulesFor("<p>Trusted by the world's best teams</p>\n"), ["unverified-claim"]);
+  // The curly apostrophe form flags too.
+  assert.deepStrictEqual(rulesFor("<p>Trusted by the world’s best teams</p>\n"), ["unverified-claim"]);
+  // The backslash-escaped apostrophe form (single-quoted JS string) flags too.
+  assert.deepStrictEqual(rulesFor("<p>Trusted by the world\\'s best teams</p>\n"), ["unverified-claim"]);
+  assert.deepStrictEqual(rulesFor("<p>Join thousands of happy customers</p>\n"), ["unverified-claim"]);
+  assert.deepStrictEqual(rulesFor("<p>Used by teams at Google, Meta and Stripe</p>\n"), ["unverified-claim"]);
+  // A lowercase organization name counts too ("at npm").
+  assert.deepStrictEqual(rulesFor("<p>Used by teams at npm</p>\n"), ["unverified-claim"]);
+  // So does the name wrapping onto the next line.
+  assert.deepStrictEqual(rulesFor("<p>Used by teams\nat Google</p>\n"), ["unverified-claim"]);
+  assert.deepStrictEqual(rulesFor("<p>Loved by developers everywhere</p>\n"), ["unverified-claim"]);
+  // But "teams at" followed by ordinary usage, not an organization, stays quiet.
+  assert.deepStrictEqual(rulesFor("<p>Used by teams at the start of each sprint</p>\n"), []);
+  assert.deepStrictEqual(rulesFor("<p>Used by teams at the same time</p>\n"), []);
+  // A bare audience word is ordinary prose, not a claim.
+  assert.deepStrictEqual(rulesFor("<p>Used by teams to configure X</p>\n"), []);
+  assert.deepStrictEqual(rulesFor("<p>This setting is used by developers who self-host.</p>\n"), []);
+  // But a phrase with no audience word after it, or a different "join", stays quiet.
+  assert.deepStrictEqual(rulesFor("<p>Used by the build step</p>\n"), []);
+  assert.deepStrictEqual(rulesFor("<p>Trusted by default</p>\n"), []);
+  assert.deepStrictEqual(rulesFor("<p>Join the waitlist</p>\n"), []);
+  assert.deepStrictEqual(rulesFor("<p>Join our Discord</p>\n"), []);
+  // An audience word that is only the prefix of a longer word stays quiet.
+  assert.deepStrictEqual(rulesFor("<p>Trusted by the world's best userspace</p>\n"), []);
+  assert.deepStrictEqual(rulesFor("<p>Trusted by 10,000 userspace</p>\n"), []);
+  assert.deepStrictEqual(rulesFor("<p>Join thousands of userspace</p>\n"), []);
 });
 
 test("unverified-claim flags invented star ratings, not ratings built from data", () => {
@@ -2414,6 +3193,21 @@ test("unverified-claim skips rating inputs and star templates, flags more rating
   assert.deepStrictEqual(rulesFor("const STARS = \"★★★★★\";\n<p>{STARS.slice(0, 3)}</p>\n"), ["unverified-claim"]);
 });
 
+test("unverified-claim flags more audience nouns and × in speed claims (issue #498)", () => {
+  const rulesFor = (src) => scanSource(src, "a.tsx").map((f) => f.rule);
+  // The issue's repro: the same invented social proof with other nouns.
+  assert.deepStrictEqual(rulesFor("<p>Trusted by 10k+ engineers</p>\n"), ["unverified-claim"]);
+  assert.deepStrictEqual(rulesFor("<p>Used by 3,000 startups</p>\n"), ["unverified-claim"]);
+  assert.deepStrictEqual(rulesFor("<p>Trusted by 500+ organizations</p>\n"), ["unverified-claim"]);
+  assert.deepStrictEqual(rulesFor("<p>Join 2,000+ founders</p>\n"), ["unverified-claim"]);
+  assert.deepStrictEqual(rulesFor("<p>10× faster builds</p>\n"), ["unverified-claim"]);
+  // The nouns on their own, and a bare multiplication, are not claims.
+  assert.deepStrictEqual(rulesFor("<p>Our engineers will reply within a day</p>\n"), []);
+  assert.deepStrictEqual(rulesFor("<p>Scale: 2×</p>\n"), []);
+  // A noun that only starts a longer word is not an audience.
+  assert.deepStrictEqual(rulesFor("<p>Join 10 membership workshops</p>\n"), []);
+});
+
 test("the installer --help flag prints usage and installs nothing", () => {
   const fs = require("fs");
   const os = require("os");
@@ -2460,6 +3254,27 @@ test("--version prints the package version from the installer and from the detec
     fs.rmSync(home, { recursive: true, force: true });
     fs.rmSync(cwd, { recursive: true, force: true });
   }
+});
+
+test("detect -v prints the version like --version, the usage lists it, and an unknown short option still fails (issue #478)", () => {
+  const { spawnSync } = require("child_process");
+  const version = require("../package.json").version;
+  const detect = path.join(__dirname, "..", "skills", "unslop-anything", "scripts", "detect.js");
+  const run = (...argv) => spawnSync(process.execPath, [detect, ...argv], { encoding: "utf8" });
+  for (const flag of ["-v", "--version"]) {
+    const result = run(flag);
+    assert.strictEqual(result.status, 0, flag);
+    assert.strictEqual(result.stdout, version + "\n", flag);
+    assert.strictEqual(result.stderr, "", flag);
+  }
+  assert.match(run("--help").stdout, /\[-v \| --version\]/);
+  // Quiet case: an unknown short option is still rejected.
+  const unknown = run("-x");
+  assert.strictEqual(unknown.status, 1);
+  assert.match(unknown.stderr, /^Unknown option -x\n/);
+  const value = run("--fail-on", "-v", __dirname);
+  assert.strictEqual(value.status, 1);
+  assert.match(value.stderr, /Unknown severity: -v\./);
 });
 
 test("the installer rejects an unknown agent before it copies anything", () => {
@@ -2848,6 +3663,25 @@ test("hover-scale flags a standalone translate lift, not zero, downward, x-only,
   assert.deepStrictEqual(rulesFor(".card { translate: 0 -4px; }\n"), []);
 });
 
+test("hover-scale reads :hover in a selector list or before :not() (issue #581)", () => {
+  const rulesFor = (src) => scanSource(src, "cards.css", { kind: "web" }).map((f) => f.rule);
+  const lines = (src) => scanSource(src, "cards.css", { kind: "web" }).filter((f) => f.rule === "hover-scale").map((f) => f.line);
+  // Issue #581: the repro.
+  assert.deepStrictEqual(lines(".card:hover,\n.card:focus-within {\n  transform: translateY(-4px);\n}\n"), [1]);
+  assert.deepStrictEqual(lines(".card:hover:not(.is-disabled) {\n  transform: scale(1.05);\n}\n"), [1]);
+  assert.deepStrictEqual(lines(".card:hover {\n  transform: translateY(-4px);\n}\n"), [1]);
+  // Further pseudo-classes on the same element, and the scale and translate properties.
+  assert.deepStrictEqual(rulesFor(".card:hover:is(.is-active) {\n  transform: scale(1.05);\n}\n"), ["hover-scale"]);
+  assert.deepStrictEqual(rulesFor(".card:hover:focus-visible {\n  transform: translateY(-4px);\n}\n"), ["hover-scale"]);
+  assert.deepStrictEqual(rulesFor(".card:hover:not(.is-disabled) {\n  scale: 1.05;\n}\n"), ["hover-scale"]);
+  assert.deepStrictEqual(rulesFor(".card:hover, .card:focus-within {\n  translate: 0 -4px;\n}\n"), ["hover-scale"]);
+  // Near misses stay quiet: a descendant after :hover, a sub-threshold scale in a list, and a :not() guard with no lift.
+  assert.deepStrictEqual(rulesFor(".card:hover img { transform: scale(1.1); }\n"), []);
+  assert.deepStrictEqual(rulesFor(".card:hover, .card:focus-within { transform: scale(1.01); }\n"), []);
+  assert.deepStrictEqual(rulesFor(".card:hover:not(.x) { color: red; }\n"), []);
+  assert.deepStrictEqual(scanSource("<p>Use :hover, then</p>\n<style>.a { transform: translateY(-4px) }</style>\n", "Card.vue", { kind: "web" }).filter((f) => f.rule === "hover-scale"), []);
+});
+
 test("hover-scale flags Framer Motion whileHover scale and lift (issue #196)", () => {
   const rulesFor = (src, file = "Card.tsx") => scanSource(src, file).map((f) => f.rule);
   // Repro: Card.tsx
@@ -2910,6 +3744,24 @@ test("sparkle-icon flags the singular and combined icon names", () => {
   // A word that only contains the letters is a different component, not a
   // sparkle icon: word boundaries keep SparkleCounter unflagged.
   assert.deepStrictEqual(rulesFor("<SparkleCounter />\n"), []);
+});
+
+test("sparkle-icon skips auto_fix_* used as a key or a variable name (issue #476)", () => {
+  const lines = (src, file = "config.tsx") => scanSource(src, file).filter((f) => f.rule === "sparkle-icon").map((f) => f.line);
+  const src = [
+    "export const config = {",
+    "  auto_fix_off: true,",
+    "  auto_fix_high?: false,",
+    "};",
+    "const auto_fix_normal = 1;",
+    "let auto_fix_off;",
+    'export const icon = <span className="material-icons">auto_fix_high</span>;',
+    "",
+  ].join("\n");
+  assert.deepStrictEqual(lines(src), [7]);
+  assert.deepStrictEqual(lines("final a = Icon(Icons.auto_fix_high);\n", "icon.dart"), [1]);
+  assert.deepStrictEqual(lines('<Icon name="auto_fix_normal" />\n'), [1]);
+  assert.deepStrictEqual(lines("if (mode === auto_fix_off) {}\n"), [1]);
 });
 
 test("sparkle-icon flags Lucide Stars and Wand2 and Material auto_fix_high (issue #408)", () => {
@@ -3462,6 +4314,35 @@ test("glass-everywhere counts a -webkit-backdrop-filter next to backdrop-filter 
   assert.deepStrictEqual(scanSource(mixed, "glass.css").map((f) => f.rule), ["glass-everywhere"]);
 });
 
+test("glass-everywhere counts a BackdropFilter and its ImageFilter.blur once (issue #465)", () => {
+  const surface = "BackdropFilter(filter: ImageFilter.blur(sigmaX: 10, sigmaY: 10), child: header),";
+  assert.deepStrictEqual(scanSource([surface, surface].join("\n"), "glass.dart"), []);
+  assert.deepStrictEqual(
+    scanSource([surface, surface, surface].join("\n"), "glass.dart").map((f) => f.rule),
+    ["glass-everywhere"],
+  );
+
+  // Prefixed import, with the filter on its own line.
+  const prefixed = "BackdropFilter(\n  filter: ui.ImageFilter.blur(sigmaX: 10),\n  child: header,\n),";
+  assert.deepStrictEqual(scanSource([prefixed, prefixed].join("\n"), "glass.dart"), []);
+
+  // A blur outside a BackdropFilter's filter is still its own surface.
+  const own = "ImageFiltered(imageFilter: ImageFilter.blur(sigmaX: 4), child: photo),";
+  const nested = `BackdropFilter(filter: ImageFilter.blur(sigmaX: 10), child: ${own}),`;
+  assert.deepStrictEqual(
+    scanSource([nested, surface].join("\n"), "glass.dart").map((f) => f.rule),
+    ["glass-everywhere"],
+  );
+});
+
+test("glass-everywhere counts UIKit UIBlurEffect surfaces (issue #466)", () => {
+  const blur = (style) => `let v = UIVisualEffectView(effect: UIBlurEffect(style: .${style}))`;
+  const two = ["import UIKit", blur("systemMaterial"), blur("systemThinMaterial")].join("\n");
+  assert.deepStrictEqual(scanSource(two, "Blur.swift"), []);
+  const three = [two, blur("systemUltraThinMaterial")].join("\n");
+  assert.deepStrictEqual(scanSource(three, "Blur.swift").map((f) => f.rule), ["glass-everywhere"]);
+});
+
 test("tracked-caps-label catches leading-dot Tailwind tracking and rem letter-spacing", () => {
   assert.deepStrictEqual(
     scanSource('<p className="uppercase tracking-[.2em]">Features</p>', "Eyebrow.tsx").map((f) => f.rule),
@@ -3536,6 +4417,223 @@ Widget label2() => Text('Recent activity'.toUpperCase(), style: TextStyle(letter
 Widget quiet2() => Text('FAQ');`,
       "quiet.dart",
     ).filter((f) => f.rule === "tracked-caps-label"),
+    [],
+  );
+});
+
+test("tracked-caps-label checks SwiftUI kerning, tracking and the spacing threshold (issue #571)", () => {
+  const findings = (...modifiers) => scanSource(
+    ['Text("Overview")', ...modifiers.map((modifier) => `    ${modifier}`)].join("\n"),
+    "Section.swift",
+    { kind: "mobile" },
+  ).filter((f) => f.rule === "tracked-caps-label").map((f) => f.line);
+
+  const uppercase = ".textCase(.uppercase)";
+  for (const spacing of [".kerning(1.5)", ".tracking(2)"]) {
+    assert.deepStrictEqual(findings(uppercase, spacing), [2], spacing);
+    assert.deepStrictEqual(findings(spacing, uppercase), [3], spacing);
+  }
+  assert.deepStrictEqual(findings(uppercase, ".kerning(0.5)"), []);
+  assert.deepStrictEqual(findings(uppercase, ".tracking(0.8)"), []);
+  assert.deepStrictEqual(findings(".kerning(2)"), []);
+});
+
+test("tracked-caps-label leaves table header cells alone (issue #500)", () => {
+  assert.deepStrictEqual(
+    scanSource(
+      '<thead><tr><th className="px-3 py-2 text-left text-xs font-medium uppercase tracking-wider text-gray-500">Name</th></tr></thead>',
+      "Table.tsx",
+    ).filter((f) => f.rule === "tracked-caps-label"),
+    [],
+  );
+  assert.deepStrictEqual(
+    scanSource(
+      '<TableHead className="uppercase tracking-wider">Name</TableHead>',
+      "Table.tsx",
+    ).filter((f) => f.rule === "tracked-caps-label"),
+    [],
+  );
+  assert.deepStrictEqual(
+    scanSource(
+      "th { text-transform: uppercase; letter-spacing: 0.05em; font-size: 12px; }",
+      "table.css",
+    ).filter((f) => f.rule === "tracked-caps-label"),
+    [],
+  );
+  assert.deepStrictEqual(
+    scanSource(
+      "thead th { text-transform: uppercase; letter-spacing: 0.05em; }",
+      "table.css",
+    ).filter((f) => f.rule === "tracked-caps-label"),
+    [],
+  );
+
+  assert.deepStrictEqual(
+    scanSource('<p className="text-xs uppercase tracking-wider">Features</p>', "Eyebrow.tsx").map((f) => f.rule),
+    ["tracked-caps-label"],
+  );
+  assert.deepStrictEqual(
+    scanSource(".eyebrow { text-transform: uppercase; letter-spacing: 0.1em; }", "eyebrow.css").map((f) => f.rule),
+    ["tracked-caps-label"],
+  );
+});
+
+test("tracked-caps-label finds the header tag and selector it belongs to (issue #500)", () => {
+  // A comparison inside a th className expression is not the tag start.
+  assert.deepStrictEqual(
+    scanSource(
+      '<th className={n < 1 ? "uppercase tracking-wider" : ""}>Name</th>',
+      "Table.tsx",
+    ).filter((f) => f.rule === "tracked-caps-label"),
+    [],
+  );
+  assert.deepStrictEqual(
+    scanSource(
+      '<th className={n<1 ? "uppercase tracking-wider" : ""}>Name</th>',
+      "Table.tsx",
+    ).filter((f) => f.rule === "tracked-caps-label"),
+    [],
+  );
+  // A paragraph class and a string after </th> still report.
+  assert.deepStrictEqual(
+    scanSource(
+      '<th className="uppercase tracking-wider">Name</th>\n<p className="uppercase tracking-wider">Features</p>',
+      "Table.tsx",
+    ).map((f) => f.rule),
+    ["tracked-caps-label"],
+  );
+
+  // A <thead> table before the <style> block does not suppress the rule.
+  assert.deepStrictEqual(
+    scanSource(
+      "<table><thead><tr><th>Name</th></tr></thead></table>\n<style>.eyebrow { text-transform: uppercase; letter-spacing: 0.1em; }</style>",
+      "page.html",
+    ).map((f) => f.rule),
+    ["tracked-caps-label"],
+  );
+
+  // .thead-label is a class name, not a header element.
+  assert.deepStrictEqual(
+    scanSource(".thead-label { text-transform: uppercase; letter-spacing: 0.1em; }", "eyebrow.css").map(
+      (f) => f.rule,
+    ),
+    ["tracked-caps-label"],
+  );
+  assert.deepStrictEqual(
+    scanSource("thead { text-transform: uppercase; letter-spacing: 0.1em; }", "table.css").filter(
+      (f) => f.rule === "tracked-caps-label",
+    ),
+    [],
+  );
+
+  // A mixed selector list keeps its eyebrow finding whatever the member order.
+  assert.deepStrictEqual(
+    scanSource(".eyebrow, th { text-transform: uppercase; letter-spacing: 0.1em; }", "eyebrow.css").map(
+      (f) => f.rule,
+    ),
+    ["tracked-caps-label"],
+  );
+  assert.deepStrictEqual(
+    scanSource("th, .eyebrow { text-transform: uppercase; letter-spacing: 0.1em; }", "eyebrow.css").map(
+      (f) => f.rule,
+    ),
+    ["tracked-caps-label"],
+  );
+  assert.deepStrictEqual(
+    scanSource("th, thead th { text-transform: uppercase; letter-spacing: 0.05em; }", "table.css").filter(
+      (f) => f.rule === "tracked-caps-label",
+    ),
+    [],
+  );
+});
+
+test("tracked-caps-label reads negated and functional selectors (issue #500)", () => {
+  // :not(thead) is a negated restriction, not a header cell.
+  assert.deepStrictEqual(
+    scanSource("div:not(thead) { text-transform: uppercase; letter-spacing: 0.1em; }", "eyebrow.css").map(
+      (f) => f.rule,
+    ),
+    ["tracked-caps-label"],
+  );
+  // A positive thead restriction still excludes.
+  assert.deepStrictEqual(
+    scanSource("div:is(thead) { text-transform: uppercase; letter-spacing: 0.1em; }", "table.css").filter(
+      (f) => f.rule === "tracked-caps-label",
+    ),
+    [],
+  );
+  assert.deepStrictEqual(
+    scanSource("thead:not(.sticky) { text-transform: uppercase; letter-spacing: 0.1em; }", "table.css").filter(
+      (f) => f.rule === "tracked-caps-label",
+    ),
+    [],
+  );
+
+  // :nth-child(2n + 1) stays one compound selector; th .eyebrow still resolves to .eyebrow.
+  assert.deepStrictEqual(
+    scanSource("th:nth-child(2n + 1) { text-transform: uppercase; letter-spacing: 0.05em; }", "table.css").filter(
+      (f) => f.rule === "tracked-caps-label",
+    ),
+    [],
+  );
+  assert.deepStrictEqual(
+    scanSource("th .eyebrow { text-transform: uppercase; letter-spacing: 0.1em; }", "eyebrow.css").map(
+      (f) => f.rule,
+    ),
+    ["tracked-caps-label"],
+  );
+  assert.deepStrictEqual(
+    scanSource("td:nth-child(2n + 1) { text-transform: uppercase; letter-spacing: 0.1em; }", "eyebrow.css").map(
+      (f) => f.rule,
+    ),
+    ["tracked-caps-label"],
+  );
+});
+
+test("tracked-caps-label treats TableCell as a header only inside a header (issue #500)", () => {
+  // A TableCell inside a thead is a column header, not an eyebrow.
+  assert.deepStrictEqual(
+    scanSource(
+      '<thead><tr><TableCell className="uppercase tracking-wider">Name</TableCell></tr></thead>',
+      "Table.tsx",
+    ).filter((f) => f.rule === "tracked-caps-label"),
+    [],
+  );
+  // A TableCell inside a TableHeader component is a column header too.
+  assert.deepStrictEqual(
+    scanSource(
+      '<TableHeader><TableRow><TableCell className="uppercase tracking-wider">Name</TableCell></TableRow></TableHeader>',
+      "Table.tsx",
+    ).filter((f) => f.rule === "tracked-caps-label"),
+    [],
+  );
+  // A TableCell outside a header context still reports.
+  assert.deepStrictEqual(
+    scanSource(
+      '<tbody><tr><TableCell className="uppercase tracking-wider">Name</TableCell></tr></tbody>',
+      "Table.tsx",
+    ).map((f) => f.rule),
+    ["tracked-caps-label"],
+  );
+
+  // :has(thead) is a relational argument, not a header restriction.
+  assert.deepStrictEqual(
+    scanSource("section:has(thead) > .eyebrow { text-transform: uppercase; letter-spacing: 0.1em; }", "eyebrow.css").map(
+      (f) => f.rule,
+    ),
+    ["tracked-caps-label"],
+  );
+  // Several :not() clauses in one selector are all stripped.
+  assert.deepStrictEqual(
+    scanSource("div:not(.a):not(.b):not(thead) { text-transform: uppercase; letter-spacing: 0.1em; }", "eyebrow.css").map(
+      (f) => f.rule,
+    ),
+    ["tracked-caps-label"],
+  );
+  assert.deepStrictEqual(
+    scanSource("thead:not(.a):not(.b) { text-transform: uppercase; letter-spacing: 0.05em; }", "table.css").filter(
+      (f) => f.rule === "tracked-caps-label",
+    ),
     [],
   );
 });
@@ -3986,6 +5084,22 @@ test("template-theme catches Next.js and Create React App starter leftovers", ()
   }
 });
 
+test("template-theme catches Nuxt and SvelteKit starter leftovers (issue #397)", () => {
+  const rulesFor = (src, file) => scanSource(src, file).map((f) => f.rule).filter((r) => r === "template-theme");
+
+  // Nuxt's welcome screen, from `npx nuxi init`.
+  assert.deepStrictEqual(rulesFor("<template>\n  <div>\n    <NuxtWelcome />\n  </div>\n</template>\n", "app.vue"), ["template-theme"]);
+  assert.deepStrictEqual(rulesFor("<template>\n  <nuxt-welcome />\n</template>\n", "app.vue"), ["template-theme"]);
+
+  // SvelteKit's demo theme property.
+  assert.deepStrictEqual(rulesFor(":root {\n  --color-theme-1: #ff3e00;\n  --color-theme-2: #4075a6;\n}\n", "app.css"), ["template-theme"]);
+
+  // Svelte's orange on its own, and a component that only starts with the name, stay quiet.
+  assert.deepStrictEqual(rulesFor(".badge { color: #ff3e00; }\n", "app.css"), []);
+  assert.deepStrictEqual(rulesFor("<template>\n  <NuxtWelcomeBanner />\n</template>\n", "app.vue"), []);
+  assert.deepStrictEqual(rulesFor("<template>\n  <nuxt-welcome-banner />\n</template>\n", "app.vue"), []);
+});
+
 test("slop-gradient reads rgb() and hsl() stops", () => {
   const rulesFor = (src) => scanSource(src, "a.css").map((f) => f.rule).filter((r) => r === "slop-gradient");
   const flagged = [
@@ -4409,6 +5523,32 @@ test("drawer-nav catches Compose Material 2 ModalDrawer (issue #339)", () => {
   assert.deepStrictEqual(drawerLines(importOnly), []);
 });
 
+test("drawer-nav catches Compose Material 2 Scaffold drawerContent, not topBar (issue #462)", () => {
+  const drawerLines = (src, file = "Drawer.kt") =>
+    scanSource(src, file, { kind: "mobile" }).filter((f) => f.rule === "drawer-nav").map((f) => f.line);
+
+  const scaffold = [
+    "@Composable",
+    "fun Home() {",
+    '    Scaffold(drawerContent = { Text("Inbox") }) { padding -> Content(padding) }',
+    "}",
+  ].join("\n");
+  assert.deepStrictEqual(drawerLines(scaffold), [3]);
+
+  const multiline = [
+    "@Composable",
+    "fun Home() {",
+    "    Scaffold(",
+    '        topBar = { TopAppBar(title = { Text("Home") }) },',
+    '        drawerContent = { Text("Inbox") },',
+    "    ) { padding -> Content(padding) }",
+    "}",
+  ].join("\n");
+  assert.deepStrictEqual(drawerLines(multiline), [5]);
+
+  assert.deepStrictEqual(drawerLines(scaffold.replace("drawerContent", "topBar")), []);
+});
+
 test("drawer-nav catches Flutter CupertinoIcons.bars and line_horizontal_3 (issue #338)", () => {
   const drawerLines = (src, file = "home.dart") =>
     scanSource(src, file, { kind: "mobile" }).filter((f) => f.rule === "drawer-nav").map((f) => f.line);
@@ -4465,6 +5605,37 @@ test("drawer-nav catches @expo/vector-icons bars icon name (issue #337)", () => 
   assert.deepStrictEqual(drawerLines('<FontAwesome name="bars-progress" size={24} />\n'), []);
 });
 
+test("drawer-nav catches Font Awesome's faBars object and fa-bars class (issue #557)", () => {
+  const drawerLines = (src, kind = "mobile") =>
+    scanSource(src, "Header.tsx", { kind }).filter((f) => f.rule === "drawer-nav").map((f) => f.line);
+
+  // The icon object, reported once per file at its first use.
+  assert.deepStrictEqual(
+    drawerLines('import { faBars } from "@fortawesome/free-solid-svg-icons";\n<FontAwesomeIcon icon={faBars} />\n'),
+    [1],
+  );
+  assert.deepStrictEqual(drawerLines("<FontAwesomeIcon icon={faBars} />\n"), [1]);
+
+  // The class, beside any style class.
+  for (const cls of ["fa-solid fa-bars", "fas fa-bars", "fa-bars fa-lg", "fa-regular fa-bars"]) {
+    assert.deepStrictEqual(drawerLines(`<i className="${cls}" />\n`), [1], cls);
+  }
+
+  // Longer names are other icons.
+  for (const src of [
+    "<FontAwesomeIcon icon={faBarsProgress} />\n",
+    "<FontAwesomeIcon icon={faBarsStaggered} />\n",
+    '<i className="fa-solid fa-bars-progress" />\n',
+    '<i className="fa-solid fa-bars-staggered" />\n',
+  ]) {
+    assert.deepStrictEqual(drawerLines(src), [], src);
+  }
+
+  // The rule stays mobile and universal only.
+  assert.deepStrictEqual(drawerLines("<FontAwesomeIcon icon={faBars} />\n", "web"), []);
+  assert.deepStrictEqual(drawerLines('<i className="fa-solid fa-bars" />\n', "web"), []);
+});
+
 test("sparkle-icon catches Material Design Icons' creation icon (issue #357)", () => {
   const sparkleLines = (src, file, kind) =>
     scanSource(src, file, { kind }).filter((f) => f.rule === "sparkle-icon").map((f) => f.line);
@@ -4512,6 +5683,72 @@ test("sparkle-icon catches Material Design Icons' creation icon (issue #357)", (
   ]) {
     assert.deepStrictEqual(sparkleLines(src, "a.tsx", "web"), [], src);
   }
+});
+
+test("focus-removed judges a CSS outline: none by its own rule, not the whole file (issue #496)", () => {
+  const lines = (src, file = "a.css") =>
+    scanSource(src, file, { kind: "web" }).filter((f) => f.rule === "focus-removed").map((f) => f.line);
+  // Issue #496 repro: a ring in the same rule replaces the outline, and a
+  // :focus-visible rule for another element does not cover .card.
+  assert.deepStrictEqual(lines(".btn:focus { outline: none; box-shadow: 0 0 0 3px #2563eb; }\n"), []);
+  assert.deepStrictEqual(lines(".link:focus-visible { outline: 2px solid #2563eb; }\n.card:focus { outline: none; }\n"), [2]);
+  assert.deepStrictEqual(lines(".btn:focus { outline: none; }\n.btn:focus-visible { outline: 2px solid #2563eb; }\n"), []);
+  assert.deepStrictEqual(lines(".card:focus { outline: none; }\n"), [1]);
+  // The other replacements and selectors a rule is read for.
+  assert.deepStrictEqual(lines(".btn:focus:not(:focus-visible) { outline: none; }\n"), []);
+  assert.deepStrictEqual(lines(".btn:focus {\n  outline: none;\n  outline: 2px solid #2563eb;\n}\n"), []);
+  assert.deepStrictEqual(lines(".btn:focus { outline: none; border-color: #2563eb; }\n"), []);
+  assert.deepStrictEqual(lines(".btn:focus { outline: none; box-shadow: none; }\n"), [1]);
+  assert.deepStrictEqual(lines(":focus-visible { outline: 2px solid #2563eb; }\n.card:focus { outline: none; }\n"), []);
+  assert.deepStrictEqual(lines(".a:focus, .b:focus { outline: none; }\n.a:focus-visible { outline: 2px solid; }\n"), [1]);
+  // A shadow or border in a rule for the resting state is the element's look, not a focus ring.
+  assert.deepStrictEqual(lines(".input { outline: none; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05); }\n"), [1]);
+  assert.deepStrictEqual(lines(".a { outline: none; outline: 2px solid transparent; }\n"), [1]);
+  assert.deepStrictEqual(lines(".btn:focus { outline: none; box-shadow: 0 0 0 3px transparent; }\n"), [1]);
+  assert.deepStrictEqual(lines(".btn:focus { outline: none; outline: 2px; }\n"), [1]);
+  // Selectors match by the element they style.
+  assert.deepStrictEqual(lines(":is(.a, .b):focus { outline: none; }\n:is(.a, .b):focus-visible { outline: 2px solid; }\n"), []);
+  assert.deepStrictEqual(lines(".nav > a:focus { outline: none; }\n.nav>a:focus-visible { outline: 2px solid; }\n"), []);
+  assert.deepStrictEqual(lines(".a:focus { outline: none; }\n.a:focus-visible::after { outline: 2px solid; }\n"), []);
+  assert.deepStrictEqual(lines(":where(:focus-visible) { outline: 2px solid; }\n.card:focus { outline: none; }\n"), []);
+  assert.deepStrictEqual(lines(".form:has(:focus-visible) { outline: 2px solid; }\n.card:focus { outline: none; }\n"), [2]);
+  assert.deepStrictEqual(lines(".nav :focus-visible { outline: 2px solid; }\n.card:focus { outline: none; }\n"), [2]);
+  assert.deepStrictEqual(lines(".nav :focus { outline: none; }\n.nav :focus-visible { outline: 2px solid; }\n"), []);
+  assert.deepStrictEqual(lines("body:focus-visible { outline: 2px solid; }\n.card:focus { outline: none; }\n"), [2]);
+  assert.deepStrictEqual(lines(".a:focus-visible, .card:focus { outline: none; }\n"), [1]);
+  assert.deepStrictEqual(lines(".btn:focus { outline: none; }\n@media print {\n  .btn:focus-visible { outline: 2px solid; }\n}\n"), [1]);
+  assert.deepStrictEqual(lines("@media print {\n  .btn:focus { outline: none; }\n  .btn:focus-visible { outline: 2px solid; }\n}\n"), []);
+  assert.deepStrictEqual(lines(".btn:focus { outline: none; }\n@media screen {\n  .btn:focus-visible { outline: 2px solid; }\n}\n"), []);
+  assert.deepStrictEqual(lines(".btn:focus { outline: none; }\n@supports selector(:focus-visible) {\n  .btn:focus-visible { outline: 2px solid; }\n}\n"), []);
+  // Container names and style queries keep their case, the rest does not.
+  assert.deepStrictEqual(lines("@container Card (min-width: 1px) {\n  .btn:focus { outline: none; }\n}\n@container card (min-width: 1px) {\n  .btn:focus-visible { outline: 2px solid; }\n}\n"), [2]);
+  assert.deepStrictEqual(lines("@CONTAINER Card (min-width: 1px) {\n  .btn:focus { outline: none; }\n}\n@container Card (min-width: 1px) {\n  .btn:focus-visible { outline: 2px solid; }\n}\n"), []);
+  assert.deepStrictEqual(lines("@container Card (MIN-WIDTH: 1px) {\n  .btn:focus { outline: none; }\n}\n@container Card (min-width: 1px) {\n  .btn:focus-visible { outline: 2px solid; }\n}\n"), []);
+  assert.deepStrictEqual(lines("@container (MIN-WIDTH: 1px) {\n  .btn:focus { outline: none; }\n}\n@container (min-width: 1px) {\n  .btn:focus-visible { outline: 2px solid; }\n}\n"), []);
+  assert.deepStrictEqual(lines("@container NOT (min-width: 1px) {\n  .btn:focus { outline: none; }\n}\n@container not (min-width: 1px) {\n  .btn:focus-visible { outline: 2px solid; }\n}\n"), []);
+  assert.deepStrictEqual(lines("@container Card (min-width: 1px) AND (max-width: 9px) {\n  .btn:focus { outline: none; }\n}\n@container Card (min-width: 1px) and (max-width: 9px) {\n  .btn:focus-visible { outline: 2px solid; }\n}\n"), []);
+  assert.deepStrictEqual(lines("@container STYLE(--Theme: dark) {\n  .btn:focus { outline: none; }\n}\n@container style(--Theme: dark) {\n  .btn:focus-visible { outline: 2px solid; }\n}\n"), []);
+  assert.deepStrictEqual(lines("@container style(--Theme: dark) {\n  .btn:focus { outline: none; }\n}\n@container style(--theme: dark) {\n  .btn:focus-visible { outline: 2px solid; }\n}\n"), [2]);
+  assert.deepStrictEqual(lines("@MEDIA (MIN-WIDTH: 1px) {\n  .btn:focus { outline: none; }\n}\n@media (min-width: 1px) {\n  .btn:focus-visible { outline: 2px solid; }\n}\n"), []);
+  assert.deepStrictEqual(lines(".btn:focus { outline: none; @apply px-4; }\n"), [1]);
+  assert.deepStrictEqual(lines(".btn:focus { outline: none; @apply ring-0; }\n"), [1]);
+  assert.deepStrictEqual(lines(".a:focus:not(:focus-visible), .b:focus:not(:focus-visible) { outline: none; }\n"), []);
+  assert.deepStrictEqual(lines(".btn:focus { outline: none; }\n.btn:hover:focus-visible { outline: 2px solid; }\n"), [1]);
+  // A ring from a mixin cannot be read, so it counts as the replacement in a focus rule.
+  assert.deepStrictEqual(lines(".x:focus-visible { outline: 2px solid; }\n.btn:focus { outline: none; @apply ring-2 ring-blue-500; }\n"), []);
+  // A <style> block in a web file is read the same way.
+  assert.deepStrictEqual(
+    lines("<style>\n.link:focus-visible { outline: 2px solid; }\n.card:focus { outline: none; }\n</style>\n", "Card.vue"),
+    [3],
+  );
+  // Nested rules hide the element a selector styles, so SCSS keeps the file-wide check.
+  assert.deepStrictEqual(lines(".a { &:focus { outline: none; } }\n.a:focus-visible { outline: 2px solid; }\n", "a.scss"), []);
+  assert.deepStrictEqual(lines(".a:focus { outline: none; }\n.a { &:focus-visible { outline: 2px solid; } }\n", "a.scss"), []);
+  assert.deepStrictEqual(lines(".a { &:focus { outline: none; } }\n", "a.scss"), [1]);
+  assert.deepStrictEqual(lines("@mixin spacing { padding: 1rem; }\n.btn:focus { outline: none; @include spacing; }\n", "a.scss"), [2]);
+  assert.deepStrictEqual(lines("@mixin halo($c) { box-shadow: 0 0 0 3px $c; }\n.btn:focus { outline: none; @include halo(blue); }\n", "a.scss"), []);
+  assert.deepStrictEqual(lines(".btn:focus { outline: none; @include mixins.focus-ring; }\n", "a.scss"), []);
+  assert.deepStrictEqual(lines(".btn:focus { outline: none; @include spacing(2); }\n", "a.scss"), [1]);
 });
 
 test("focus-removed leaves a decimal outline width like outline: 0.125rem alone (issue #359)", () => {
@@ -4764,6 +6001,40 @@ test("drawer-nav catches Android XML's DrawerLayout, androidx and support librar
   assert.deepStrictEqual(drawerLines("<FrameLayout>\n  <!-- <androidx.drawerlayout.widget.DrawerLayout /> -->\n</FrameLayout>\n"), []);
 });
 
+test("drawer-nav catches React Native's DrawerLayoutAndroid (issue #463)", () => {
+  const drawerLines = (src, file = "Drawer.tsx") =>
+    scanSource(src, file, { kind: "mobile" }).filter((f) => f.rule === "drawer-nav").map((f) => f.line);
+
+  const flagged = [
+    'import { DrawerLayoutAndroid, Text } from "react-native";',
+    "export const Home = () => (",
+    '  <DrawerLayoutAndroid drawerWidth={300} renderNavigationView={() => <Text>Inbox</Text>}>',
+    "    <Text>Home</Text>",
+    "  </DrawerLayoutAndroid>",
+    ");",
+  ].join("\n");
+  assert.deepStrictEqual(drawerLines(flagged), [3]);
+
+  const importOnly = [
+    'import { DrawerLayoutAndroid, Text, View } from "react-native";',
+    "export const Home = () => <View><Text>Home</Text></View>;",
+  ].join("\n");
+  assert.deepStrictEqual(drawerLines(importOnly), []);
+
+  const typeOnly = [
+    'import { useRef } from "react";',
+    'import type { DrawerLayoutAndroid } from "react-native";',
+    "export const useDrawer = () => useRef<DrawerLayoutAndroid>(null);",
+  ].join("\n");
+  assert.deepStrictEqual(drawerLines(typeOnly), []);
+  assert.deepStrictEqual(drawerLines('const ref = useRef <DrawerLayoutAndroid>(null);\n'), []);
+  assert.deepStrictEqual(drawerLines('const ref = useRef<DrawerLayoutAndroid | null>(null);\n'), []);
+  assert.deepStrictEqual(drawerLines('<DrawerLayoutAndroid\n  ref={drawer}\n  renderNavigationView={nav}>\n</DrawerLayoutAndroid>\n'), [1]);
+  assert.deepStrictEqual(drawerLines('<View>Hello<DrawerLayoutAndroid /></View>\n'), [1]);
+
+  assert.deepStrictEqual(drawerLines("// <DrawerLayoutAndroid drawerWidth={300} />\n"), []);
+});
+
 test("decorative-pulse flags animate-bounce and looping CSS keyframe badges, not spinners (issue #383)", () => {
   const pulse = (src, file) => scanSource(src, file).filter((f) => f.rule === "decorative-pulse").map((f) => f.rule);
   // Tailwind bounce is reported like ping, guarded or not.
@@ -4824,6 +6095,20 @@ test("status-dot catches plain CSS dots in stylesheets and style blocks", () => 
   const vue = '<template><span class="x" /></template>\n<style scoped>.dot { width: 6px; height: 6px; border-radius: 50%; }</style>';
   assert.ok(dots(vue, "C.vue") === 1, "missed Vue style block");
   assert.ok(dots(".dot { width: 0.5rem; height: 0.5rem; border-radius: 9999px; }", "a.css") === 1, "missed rem dot");
+});
+
+test("status-dot reads JS style objects with quoted sizes and percent radii (issue #578)", () => {
+  const dots = (src, file) => scanSource(src, file).filter((f) => f.rule === "status-dot").length;
+  assert.ok(dots('<span style={{ width: 8, height: 8, borderRadius: "50%", background: "#22c55e" }} />\n', "StatusRow.tsx") === 1);
+  assert.ok(dots('<span style={{ width: "8px", height: "8px", borderRadius: 4, background: "#22c55e" }} />\n', "StatusRow.tsx") === 1);
+  assert.ok(dots("<span style={{ width: 8, height: 8, borderRadius: 4, background: \"#22c55e\" }} />\n", "StatusRow.tsx") === 1);
+  assert.ok(dots("<span :style=\"{ width: '0.5rem', height: '0.5rem', borderRadius: '50%' }\" />\n", "StatusRow.vue") === 1);
+  assert.ok(dots('<Box sx={{ width: "8px", height: "8px", borderRadius: "4px", bgcolor: "success.main" }} />\n', "StatusRow.tsx") === 1);
+
+  assert.strictEqual(dots('<span style={{ width: 40, height: 40, borderRadius: "50%" }} />\n', "StatusRow.tsx"), 0);
+  assert.strictEqual(dots('<span style={{ width: 8, height: 8, borderRadius: "2px" }} />\n', "StatusRow.tsx"), 0);
+  assert.strictEqual(dots('<span style={{ width: "8px", height: "10px", borderRadius: "50%" }} />\n', "StatusRow.tsx"), 0);
+  assert.ok(dots('<View style={{ height: 40, flexDirection: "row" }}>\n  <View style={{ width: 8, height: "8px", borderRadius: "50%" }} />\n</View>\n', "StatusRow.tsx") === 1);
 });
 
 test("status-dot catches Tailwind arbitrary pixel sizes", () => {
@@ -4995,6 +6280,52 @@ test("default-font flags Inter as the only font on a website", () => {
   assert.deepStrictEqual(linesFor("body { font-family: Inter ! IMPORTANT; }\n", "a.css"), [1]);
   // Once per file, on the first match.
   assert.deepStrictEqual(linesFor("@import url('https://fonts.googleapis.com/css2?family=Inter');\nbody { font-family: Inter, sans-serif; }\nh1 { font-family: Inter; }\n", "a.css"), [1]);
+});
+
+test("default-font counts a --font-* custom property as a second family (issue #477)", () => {
+  const rulesFor = (src, file) => scanSource(src, file).map((f) => f.rule).filter((r) => r === "default-font");
+  // A display face in a --font-* variable is a pairing with Inter.
+  assert.deepStrictEqual(rulesFor(':root {\n  --font-display: "Fraunces", serif;\n}\nbody { font-family: Inter, sans-serif; }\nh1 { font-family: var(--font-display); }\n', "globals.css"), []);
+  // Near misses: Inter alone in a --font-* variable, or only a --font-family variable, still fire.
+  assert.deepStrictEqual(rulesFor(':root {\n  --font-sans: "Inter";\n}\nbody { font-family: var(--font-sans); }\n', "globals.css").length, 1);
+  assert.deepStrictEqual(rulesFor("body { font-family: Inter, sans-serif; }\n", "only.css").length, 1);
+  assert.deepStrictEqual(rulesFor(":root { --font-family: Fraunces; }\nbody { font-family: Inter; }\n", "a.css").length, 1);
+  // Size and weight tokens in --font-* are not families, so Inter alone still fires.
+  assert.deepStrictEqual(rulesFor(":root { --font-size-base: 16px; --font-weight-bold: 700; --font-line-tight: 1.25; }\nbody { font-family: Inter, sans-serif; }\n", "a.css").length, 1);
+});
+
+test("default-font counts Inter Variable and InterVariable as Inter (issue #575)", () => {
+  const linesFor = (src, file) => scanSource(src, file).filter((f) => f.rule === "default-font").map((f) => f.line);
+  // The repro from the issue: one font, reported once on the first Inter.
+  assert.deepStrictEqual(linesFor('@import "@fontsource-variable/inter";\nbody { font-family: "Inter Variable", sans-serif; }\n', "global.css"), [1]);
+  assert.deepStrictEqual(linesFor(":root { font-family: InterVariable, sans-serif; }\n", "global.css"), [1]);
+  // Quoted or not, any letter case, in --font-* and fontFamily.
+  assert.deepStrictEqual(linesFor("body { font-family: inter variable, sans-serif; }\n", "a.css"), [1]);
+  assert.deepStrictEqual(linesFor("body { font-family: 'INTERVARIABLE'; }\n", "a.css"), [1]);
+  assert.deepStrictEqual(linesFor(':root {\n  --font-sans: "Inter Variable", sans-serif;\n}\nbody { font-family: var(--font-sans); }\n', "a.css"), [2]);
+  assert.deepStrictEqual(linesFor('const s = { fontFamily: "InterVariable, sans-serif" };\n', "a.tsx"), [1]);
+  // Near misses: a different family, and a real pairing.
+  assert.deepStrictEqual(linesFor('body { font-family: "Inter Tight", sans-serif; }\n', "a.css"), []);
+  assert.deepStrictEqual(linesFor('body { font-family: "Inter Variable", sans-serif; }\nh1 { font-family: "Fraunces", serif; }\n', "a.css"), []);
+});
+
+test("default-font reads the families in a Tailwind v3 fontFamily object (issue #564)", () => {
+  const linesFor = (src, file) => scanSource(src, file).filter((f) => f.rule === "default-font").map((f) => f.line);
+  // The families sit on line 7 of this config.
+  const config = (families) => `const defaultTheme = require("tailwindcss/defaultTheme");\n\nmodule.exports = {\n  theme: {\n    extend: {\n      fontFamily: {\n${families}      },\n    },\n  },\n};\n`;
+  // The repro from the issue, the string form, and the Tailwind docs spelling.
+  assert.deepStrictEqual(linesFor(config('        sans: ["Inter", ...defaultTheme.fontFamily.sans],\n'), "tailwind.config.js"), [7]);
+  assert.deepStrictEqual(linesFor(config('        sans: "Inter, sans-serif",\n'), "tailwind.config.js"), [7]);
+  assert.deepStrictEqual(linesFor(config("        sans: ['\"Inter var\"', ...defaultTheme.fontFamily.sans],\n"), "tailwind.config.js"), [7]);
+  // The [families, { fontFeatureSettings }] tuple: the settings object is not a family.
+  assert.deepStrictEqual(linesFor(config("        sans: [[\"Inter\", \"sans-serif\"], { fontFeatureSettings: '\"cv11\"' }],\n"), "tailwind.config.js"), [7]);
+  // A quoted key, as in a config written like JSON.
+  assert.deepStrictEqual(linesFor('module.exports = {\n  theme: {\n    "fontFamily": {\n      "sans": ["Inter"],\n    },\n  },\n};\n', "tailwind.config.js"), [4]);
+  // A second key with another family is a pairing.
+  assert.deepStrictEqual(linesFor(config('        sans: ["Inter", ...defaultTheme.fontFamily.sans],\n        display: ["Fraunces", "serif"],\n'), "tailwind.config.js"), []);
+  // Near misses: another sans family, and a mono family with no sans key.
+  assert.deepStrictEqual(linesFor(config('        sans: ["Geist", ...defaultTheme.fontFamily.sans],\n'), "tailwind.config.js"), []);
+  assert.deepStrictEqual(linesFor(config('        mono: ["JetBrains Mono"],\n'), "tailwind.config.js"), []);
 });
 
 test("default-font stays quiet on pairings, lookalikes and native code", () => {
@@ -5201,6 +6532,115 @@ test("entrance-everywhere reads data-aos as a whole attribute name", () => {
   assert.deepStrictEqual(entrances(braced, "a.tsx"), [1]);
 });
 
+test("entrance-everywhere reads Vue's v-motion from @vueuse/motion (issue #587)", () => {
+  const entrances = (sections, file = "Home.vue") =>
+    scanSource(`<template>\n${sections.map((s) => `  ${s}`).join("\n")}\n</template>\n`, file, { kind: "web" })
+      .filter((f) => f.rule === "entrance-everywhere")
+      .map((f) => f.line);
+  const three = (s) => [s, s, s];
+
+  // v-motion with an initial state that fades and moves in, reported once at the first.
+  for (const s of [
+    '<section v-motion :initial="{ opacity: 0, y: 40 }" :enter="{ opacity: 1, y: 0 }">a</section>',
+    '<section v-motion="fadeUp" :initial="{ opacity: 0, x: -20 }" :enter="{ opacity: 1, x: 0 }">a</section>',
+    "<section v-motion v-bind:initial=\"{ opacity: 0, y: '2rem' }\" :enter=\"{ opacity: 1, y: 0 }\">a</section>",
+    '<section :initial="{ opacity: 0, y: 40 }" v-motion :enter="{ opacity: 1, y: 0 }">a</section>',
+  ]) {
+    assert.deepStrictEqual(entrances(three(s)), [2], s);
+  }
+  // Slide presets.
+  for (const s of [
+    "<section v-motion-slide-bottom>a</section>",
+    "<section v-motion-slide-visible-once-bottom>a</section>",
+    '<section class="py-8" v-motion-slide-left>a</section>',
+  ]) {
+    assert.deepStrictEqual(entrances(three(s)), [2], s);
+  }
+  // Mixed forms count together.
+  assert.deepStrictEqual(
+    entrances([
+      "<section v-motion-slide-top>a</section>",
+      '<section v-motion :initial="{ opacity: 0, y: 40 }">b</section>',
+      '<section data-aos="fade-up">c</section>',
+    ]),
+    [2],
+  );
+
+  // Near misses stay quiet.
+  for (const s of [
+    '<section v-motion :initial="{ opacity: 0 }" :enter="{ opacity: 1 }">a</section>',
+    '<section v-motion :initial="{ opacity: 0, y: 0 }">a</section>',
+    '<section v-motion :initial="{ opacity: 0, transition: { y: 40 } }">a</section>',
+    '<section :initial="{ opacity: 0, y: 40 }">a</section>',
+    "<section v-motion-fade>a</section>",
+    "<section v-motion-pop>a</section>",
+    '<section title="v-motion-slide-bottom">a</section>',
+  ]) {
+    assert.deepStrictEqual(entrances(three(s)), [], s);
+  }
+  assert.deepStrictEqual(
+    entrances(["<section v-motion-slide-bottom>a</section>", "<section v-motion-slide-bottom>b</section>"]),
+    [],
+  );
+});
+
+test("entrance-everywhere reads Motion for Vue's bound :initial on <motion.*> (issue #629)", () => {
+  const entrances = (sections, file = "Landing.vue") =>
+    scanSource(`<template>\n${sections.map((s) => `  ${s}`).join("\n")}\n</template>\n`, file, { kind: "web" })
+      .filter((f) => f.rule === "entrance-everywhere")
+      .map((f) => f.line);
+  const three = (s) => [s, s, s];
+
+  // A bound :initial or v-bind:initial that fades and moves in, reported once at the first.
+  for (const s of [
+    '<motion.section :initial="{ opacity: 0, y: 40 }" :while-in-view="{ opacity: 1, y: 0 }">a</motion.section>',
+    '<motion.div :initial="{ opacity: 0, x: -20 }">a</motion.div>',
+    "<m.div v-bind:initial=\"{ opacity: 0, y: '2rem' }\">a</m.div>",
+    '<motion.section class="py-8" :initial=\'{ opacity: 0, y: 40 }\'>a</motion.section>',
+  ]) {
+    assert.deepStrictEqual(entrances(three(s)), [2], s);
+  }
+  // The JSX form keeps working in the same kind of file.
+  assert.deepStrictEqual(entrances(three("<motion.div initial={{ opacity: 0, y: 20 }}>a</motion.div>"), "a.tsx"), [2]);
+
+  // An :exit or v-bind:exit makes it a transition between states, like exit= in JSX.
+  for (const s of [
+    '<motion.section :initial="{ opacity: 0, y: 40 }" :exit="{ opacity: 0 }">a</motion.section>',
+    '<motion.section v-bind:exit="{ opacity: 0 }" :initial="{ opacity: 0, y: 40 }">a</motion.section>',
+  ]) {
+    assert.deepStrictEqual(entrances(three(s)), [], s);
+  }
+  // Inside AnimatePresence they still do not count.
+  const presence = ["<AnimatePresence>", ...three('<motion.div :initial="{ opacity: 0, y: 40 }">a</motion.div>'), "</AnimatePresence>"];
+  assert.deepStrictEqual(entrances(presence), []);
+
+  // Near misses stay quiet.
+  for (const s of [
+    '<motion.section :initial="{ opacity: 0 }">a</motion.section>',
+    '<motion.section :initial="{ opacity: 0, y: 0 }">a</motion.section>',
+    '<motion.section :initial="{ opacity: 0, transition: { y: 40 } }">a</motion.section>',
+    '<motion.section :initial="hidden">a</motion.section>',
+    '<motion.section initial="{ opacity: 0, y: 40 }">a</motion.section>',
+    `<motion.section title='x :initial="{ opacity: 0, y: 40 }"'>a</motion.section>`,
+    `<motion.section title=':initial="{ opacity: 0, y: 40 }"'>a</motion.section>`,
+  ]) {
+    assert.deepStrictEqual(entrances(three(s)), [], s);
+  }
+  // Mixed with v-motion, they count together.
+  assert.deepStrictEqual(
+    entrances([
+      '<motion.section :initial="{ opacity: 0, y: 40 }">a</motion.section>',
+      '<section v-motion :initial="{ opacity: 0, y: 40 }">b</section>',
+      '<section data-aos="fade-up">c</section>',
+    ]),
+    [2],
+  );
+  assert.deepStrictEqual(
+    entrances(['<motion.section :initial="{ opacity: 0, y: 40 }">a</motion.section>', "<section>b</section>"]),
+    [],
+  );
+});
+
 test("icon-tile catches Jetpack Compose tinted rounded-square icons", () => {
   const boxFlagged = scanSource(
     `@Composable
@@ -5304,6 +6744,27 @@ test("the detector reads .mts, .cts, .cjs, .htm, .pcss and .postcss files (issue
   }
 });
 
+test("declaration and minified files stay skipped whatever the extension case (issue #416)", () => {
+  // The extension lookup lowercases the name, so the skip has to as well.
+  const jsx = 'export const A = () => <div className="bg-gradient-to-r from-purple-500 to-pink-500" />;\n';
+  const os = require("os");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "unslop-416-case-"));
+  try {
+    for (const file of ["vendor.MIN.JS", "lib.Min.Mjs", "types.D.TS", "types.d.MTS"]) {
+      fs.writeFileSync(path.join(dir, file), jsx);
+    }
+    // Quiet case next to it: an ordinary uppercase-extension file is still read.
+    fs.writeFileSync(path.join(dir, "Comp.JS"), jsx);
+    fs.mkdirSync(path.join(dir, ".unslop-anything"));
+    fs.writeFileSync(path.join(dir, ".unslop-anything", "config.json"), "{}");
+    const { findings, filesScanned } = scan([dir]);
+    assert.strictEqual(filesScanned, 1);
+    assert.deepStrictEqual(findings.map((f) => path.basename(f.file)), ["Comp.JS"]);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("text output starts each finding with path:line so terminals link it (issue #419)", () => {
   const log = console.log;
   let out = "";
@@ -5372,4 +6833,500 @@ test("ignorePaths reads *, ? and ** inside whole path segments (issue #418)", ()
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("unvirtualized-list catches List.generate in a Flutter scroll view (issue #470)", () => {
+  const lines = (src) => scanSource(src, "list.dart").filter((f) => f.rule === "unvirtualized-list").map((f) => f.line);
+  assert.deepStrictEqual(lines("SingleChildScrollView(child: Column(children: List.generate(items.length, (i) => ItemRow(items[i]))))"), [1]);
+  assert.deepStrictEqual(lines("ListView(children: List.generate(items.length, (i) => ItemRow(items[i])))"), [1]);
+  assert.deepStrictEqual(lines("ListView(children: [Header(), ...List.generate(items.length, (i) => ItemRow(items[i]))])"), [1]);
+
+  // A horizontal scroller stays quiet, like the .map( form.
+  assert.deepStrictEqual(lines("SingleChildScrollView(scrollDirection: Axis.horizontal, child: Row(children: List.generate(chips.length, (i) => Chip(chips[i]))))"), []);
+  assert.deepStrictEqual(lines("ListView(scrollDirection: Axis.horizontal, children: List.generate(chips.length, (i) => Chip(chips[i])))"), []);
+});
+
+test("unvirtualized-list catches forEachIndexed in a scrolling Column (issue #469)", () => {
+  const lines = (src) => scanSource(src, "List.kt").filter((f) => f.rule === "unvirtualized-list").map((f) => f.line);
+  const column = (loop) => `@Composable\nfun A(items: List<Item>) {\n    Column(modifier = Modifier.verticalScroll(rememberScrollState())) {\n        ${loop}\n    }\n}\n`;
+  assert.deepStrictEqual(lines(column("items.forEachIndexed { i, item -> Row(item) }")), [3]);
+  assert.deepStrictEqual(lines(column("items.forEach { item -> Row(item) }")), [3]);
+
+  // Near miss: a LazyColumn virtualizes its rows, so the same loop stays quiet.
+  const lazy = "@Composable\nfun A(items: List<Item>) {\n    LazyColumn {\n        items.forEachIndexed { i, item -> Row(item) }\n    }\n}\n";
+  assert.deepStrictEqual(lines(lazy), []);
+});
+
+test("unvirtualized-list catches a ForEach directly inside a SwiftUI ScrollView (issue #555)", () => {
+  const lines = (src) => scanSource(src, "Feed.swift").filter((f) => f.rule === "unvirtualized-list").map((f) => f.line);
+  const row = "ForEach(items) { item in\n    Row(item: item)\n  }\n";
+  assert.deepStrictEqual(lines(`ScrollView {\n  ${row}}\n`), [1]);
+  assert.deepStrictEqual(lines(`ScrollView(showsIndicators: false) {\n  ${row}}\n`), [1]);
+  // The VStack form still reports once.
+  assert.deepStrictEqual(lines(`ScrollView {\n  VStack {\n    ${row}  }\n}\n`), [1]);
+
+  // Near misses: lazy stacks, horizontal scrollers and List virtualize or stay short.
+  assert.deepStrictEqual(lines(`ScrollView {\n  LazyVStack {\n    ${row}  }\n}\n`), []);
+  assert.deepStrictEqual(lines(`ScrollView(.horizontal) {\n  ${row}}\n`), []);
+  assert.deepStrictEqual(lines(`List {\n  ${row}}\n`), []);
+});
+
+test("decorative-pulse and reduced-motion leave shadcn/ui's Skeleton alone (issue #497)", () => {
+  const rules = (src, file) => scanSource(src, file, { kind: "web" }).map((f) => f.rule);
+  const shadcn = 'function Skeleton({ className, ...props }) {\n  return <div data-slot="skeleton" className={cn("bg-accent animate-pulse rounded-md", className)} {...props} />\n}\n';
+  assert.deepStrictEqual(rules(shadcn, "components/ui/skeleton.tsx"), []);
+  // Older shadcn pulses on bg-primary/10.
+  assert.deepStrictEqual(rules('<div className="animate-pulse rounded-md bg-primary/10" />\n', "a.tsx"), []);
+  // The word skeleton in the tag, not the class string: the tag name, data-slot, or the file name.
+  assert.deepStrictEqual(rules('<Skeleton className="h-4 w-32 animate-pulse bg-white/10" />\n', "a.tsx"), []);
+  assert.deepStrictEqual(rules('<div data-slot="skeleton" className="animate-pulse bg-white/10" />\n', "a.tsx"), []);
+  assert.deepStrictEqual(rules('<div className="animate-pulse bg-white/10" />\n', "src/Skeleton.tsx"), []);
+  // An arrow inside an attribute does not end the tag early.
+  assert.deepStrictEqual(rules('<div ref={(el) => track(el)} data-slot="skeleton" className="animate-pulse bg-white/10" />\n', "a.tsx"), []);
+  // Nor does a comparison in an expression, a ">" in a quoted value, or a "<" comparison inside the tag.
+  assert.deepStrictEqual(rules('<Skeleton hidden={count > 0} className="animate-pulse bg-white/10" />\n', "a.tsx"), []);
+  assert.deepStrictEqual(rules('<Skeleton title="a > b" className="animate-pulse bg-white/10" />\n', "a.tsx"), []);
+  assert.deepStrictEqual(rules('<Skeleton hidden={a<b} className="animate-pulse bg-white/10" />\n', "a.tsx"), []);
+  // A comparison is not a tag: n<skeletonCount does not make the pulse a skeleton.
+  assert.deepStrictEqual(rules('const classes = n<skeletonCount ? "animate-pulse bg-green-500" : "";\n', "a.tsx"), ["decorative-pulse", "reduced-motion"]);
+  assert.deepStrictEqual(rules('<Skeleton />\nconst c = n<skeletonCount ? "animate-pulse bg-green-500" : "";\n', "a.tsx"), ["decorative-pulse", "reduced-motion"]);
+  assert.deepStrictEqual(rules('const classes = n <skeletonCount ? "animate-pulse bg-green-500" : "";\n', "a.tsx"), ["decorative-pulse", "reduced-motion"]);
+  assert.deepStrictEqual(rules('const classes = n < skeletonCount ? "animate-pulse bg-green-500" : "";\n', "a.tsx"), ["decorative-pulse", "reduced-motion"]);
+  // Division and >= after the name are arithmetic, not a self-closing tag or a tag end.
+  assert.deepStrictEqual(rules('const classes = n <skeletonCount / 2 ? "animate-pulse bg-green-500" : "";\nconst exceeds = n > 0;\n', "a.tsx"), ["decorative-pulse", "reduced-motion"]);
+  assert.deepStrictEqual(rules('const ok = n <skeletonCount >= 0;\nconst classes = ok ? "animate-pulse bg-green-500" : "";\n', "a.tsx"), ["decorative-pulse", "reduced-motion"]);
+  // A skeleton right after JSX text, or after a nested tag in one of its attributes, is still found.
+  assert.deepStrictEqual(rules('<div>Loading<Skeleton className="animate-pulse bg-white/10" /></div>\n', "a.tsx"), []);
+  assert.deepStrictEqual(rules('<Skeleton icon={<Icon />} className="animate-pulse bg-white/10" />\n', "a.tsx"), []);
+  assert.deepStrictEqual(rules('<Skeleton\n  icons={[' + Array(20).fill("<I />").join(", ") + ']}\n  className="animate-pulse bg-white/10"\n/>\n', "a.tsx"), []);
+  const longIcons = Array(12).fill('<I title="0123456789012345678901234567890123456789" />').join(", ");
+  assert.deepStrictEqual(rules(`<Skeleton icons={[${longIcons}]} className="animate-pulse bg-white/10" />\n`, "a.tsx"), []);
+  // A pulse inside a skeleton's children, not its tag, is judged on its own.
+  assert.deepStrictEqual(rules('<Skeleton>\n  <span className="animate-pulse bg-green-500" />\n</Skeleton>\n', "a.tsx"), ["decorative-pulse", "reduced-motion"]);
+  // A pulsing badge is still decoration, and still has no reduced-motion fallback.
+  assert.deepStrictEqual(rules('<span className="animate-pulse bg-green-500 rounded-full" />\n', "a.tsx"), ["decorative-pulse", "reduced-motion"]);
+  // "skeleton" in another tag, or in a file name that only contains it, does not count.
+  assert.deepStrictEqual(rules('<Skeleton />\n<span className="animate-pulse bg-green-500" />\n', "a.tsx"), ["decorative-pulse", "reduced-motion"]);
+  assert.deepStrictEqual(rules('<span className="animate-pulse bg-green-500" />\n', "src/no-skeleton-here.tsx"), ["decorative-pulse", "reduced-motion"]);
+  // Only the tag name, data-slot and class or className are evidence; a title is not.
+  assert.deepStrictEqual(rules('<div title="skeleton" className="animate-pulse bg-green-500" />\n', "a.tsx"), ["decorative-pulse", "reduced-motion"]);
+  assert.deepStrictEqual(rules('<div className={cn("skeleton", "animate-pulse bg-white/10")} />\n', "a.tsx"), []);
+  // In a className expression, only its strings are class names, not the condition around them.
+  assert.deepStrictEqual(rules('<div className={n < skeletonCount / 2 ? "animate-pulse bg-green-500" : ""} />\n', "a.tsx"), ["decorative-pulse", "reduced-motion"]);
+  assert.deepStrictEqual(rules('<div className={cn("a", isSkeleton && "b", "animate-pulse bg-green-500")} />\n', "a.tsx"), ["decorative-pulse", "reduced-motion"]);
+  assert.deepStrictEqual(rules('<div className={loading ? "skeleton animate-pulse bg-white/10" : ""} />\n', "a.tsx"), []);
+  assert.deepStrictEqual(rules('<div className={page === "skeleton" ? "animate-pulse bg-green-500" : ""} />\n', "a.tsx"), ["decorative-pulse", "reduced-motion"]);
+  assert.deepStrictEqual(rules('<div className={"skeleton" != page ? "animate-pulse bg-green-500" : ""} />\n', "a.tsx"), ["decorative-pulse", "reduced-motion"]);
+  // A data-slot written as an expression still counts.
+  assert.deepStrictEqual(rules('<div data-slot={"skeleton"} className="animate-pulse bg-white/10" />\n', "a.tsx"), []);
+  // A nested tag's attributes are not the outer tag's.
+  assert.deepStrictEqual(rules('<div icon={<Icon data-slot="skeleton" />} className="animate-pulse bg-green-500" />\n', "a.tsx"), ["decorative-pulse", "reduced-motion"]);
+  assert.deepStrictEqual(rules('<div icon={<Icon />} data-slot="skeleton" className="animate-pulse bg-white/10" />\n', "a.tsx"), []);
+  // Another animation in the same class string still counts, even on a skeleton.
+  assert.deepStrictEqual(rules('<Skeleton className="animate-pulse hover:animate-ping bg-white/10" />\n', "a.tsx"), ["decorative-pulse", "reduced-motion"]);
+  assert.deepStrictEqual(rules('<div className="animate-pulse animate-bounce bg-gray-200" />\n', "a.tsx"), ["decorative-pulse", "reduced-motion"]);
+  // animate-ping on a skeleton is not a loading pulse.
+  assert.deepStrictEqual(rules('<Skeleton className="animate-ping" />\n', "a.tsx"), ["decorative-pulse", "reduced-motion"]);
+});
+
+test("slop-gradient catches SwiftUI's color .gradient property (issue #559)", () => {
+  const lines = (src, file = "Card.swift") => scanSource(src, file).filter((f) => f.rule === "slop-gradient").map((f) => f.line);
+  assert.deepStrictEqual(lines("RoundedRectangle(cornerRadius: 16)\n  .fill(Color.purple.gradient)\n"), [2]);
+  assert.deepStrictEqual(lines('Button("Start") {}\n  .background(.indigo.gradient)\n'), [2]);
+  assert.deepStrictEqual(lines("Circle().fill(.pink.gradient)\n"), [1]);
+  // Other colors, the accent color and an asset color stay quiet.
+  assert.deepStrictEqual(lines("Circle().fill(.blue.gradient)\nCircle().fill(Color.gray.gradient)\n"), []);
+  assert.deepStrictEqual(lines('Circle().fill(Color.accentColor.gradient)\nCircle().fill(Color("Brand").gradient)\n'), []);
+  // A property that only starts with a slop name is another color.
+  assert.deepStrictEqual(lines("Circle().fill(Color.purpleBrand.gradient)\n"), []);
+  // Icon, logo and brand files stay quiet, as for the other gradients.
+  assert.deepStrictEqual(lines("Circle().fill(Color.purple.gradient)\n", "AppIcon.swift"), []);
+  // Only Swift has this property.
+  assert.deepStrictEqual(lines("final a = Colors.purple.gradient;\n", "card.dart"), []);
+});
+
+test("slop-gradient catches Flutter SweepGradient and SwiftUI EllipticalGradient (issue #467)", () => {
+  const lines = (src, file) => scanSource(src, file).filter((f) => f.rule === "slop-gradient").map((f) => f.line);
+  assert.deepStrictEqual(
+    lines("final a = BoxDecoration(gradient: SweepGradient(colors: [Colors.purple, Colors.pink]));\n", "sweep.dart"),
+    [1],
+  );
+  assert.deepStrictEqual(
+    lines("final a = BoxDecoration(gradient: SweepGradient(colors: [Colors.grey, Colors.black]));\n", "sweep.dart"),
+    [],
+  );
+  assert.deepStrictEqual(
+    lines("import SwiftUI\nlet a = EllipticalGradient(colors: [.purple, .pink])\n", "Ell.swift"),
+    [2],
+  );
+  assert.deepStrictEqual(
+    lines("import SwiftUI\nlet a = Rectangle().fill(.ellipticalGradient(colors: [.purple, .pink]))\n", "Ell.swift"),
+    [2],
+  );
+  assert.deepStrictEqual(
+    lines("import SwiftUI\nlet a = EllipticalGradient(colors: [.gray, .black])\nlet b = Rectangle().fill(.ellipticalGradient(colors: [.gray, .white]))\n", "Ell.swift"),
+    [],
+  );
+  assert.deepStrictEqual(
+    lines("// final a = BoxDecoration(gradient: SweepGradient(colors: [Colors.purple, Colors.pink]));\n", "sweep.dart"),
+    [],
+  );
+});
+
+test("drawer-nav flags Lucide's Menu only when it is imported from Lucide (issue #518)", () => {
+  const lines = (src, kind = "mobile", file = "Header.tsx") =>
+    scanSource(src, file, { kind }).filter((f) => f.rule === "drawer-nav").map((f) => f.line);
+  assert.deepStrictEqual(lines('import { Menu } from "lucide-react-native";\n<Menu size={24} />\n'), [1]);
+  assert.deepStrictEqual(lines('import { Home, Menu } from "lucide-react";\n'), [1]);
+  assert.deepStrictEqual(lines('import { MenuIcon } from "lucide-react";\n'), [1]);
+  assert.deepStrictEqual(lines('import { LucideMenu } from "@lucide/svelte";\n'), [1]);
+  assert.deepStrictEqual(lines('import { Menu as Hamburger } from "lucide-vue-next";\n<Hamburger />\n'), [1]);
+  assert.deepStrictEqual(lines('import { Menu } from "lucide-react";\n', "universal"), [1]);
+  // Once per file, as for the other hamburgers.
+  assert.deepStrictEqual(lines('import { Menu } from "lucide-react-native";\n<Menu />\n<Menu />\n'), [1]);
+  assert.deepStrictEqual(lines('import { Bars3Icon } from "react-native-heroicons/outline";\n<Bars3Icon size={24} />\n'), [1]);
+  // Menu is a plain word and a dropdown component: only Lucide's counts.
+  assert.deepStrictEqual(lines('import Menu from "@mui/material/Menu";\n<Menu open={open} />\n'), []);
+  assert.deepStrictEqual(lines('import { Menu } from "react-native-paper";\n<Menu visible={visible}>\n'), []);
+  assert.deepStrictEqual(lines('import { Home } from "lucide-react-native";\nimport { Menu } from "./Menu";\n<Menu />\n'), []);
+  assert.deepStrictEqual(lines("const menu = items;\n<Menu />\n"), []);
+  // The rule is mobile and universal only.
+  assert.deepStrictEqual(lines('import { Menu } from "lucide-react";\n<Menu />\n', "web"), []);
+});
+
+test("fixed-text-size catches Flutter MediaQuery.withNoTextScaling and withClampedTextScaling at 1.0 (issue #516)", () => {
+  const lines = (src) => scanSource(src, "app.dart", { kind: "mobile" }).filter((f) => f.rule === "fixed-text-size").map((f) => f.line);
+  for (const src of [
+    "MediaQuery.withNoTextScaling(child: child);\n",
+    "MediaQuery.withClampedTextScaling(maxScaleFactor: 1.0, child: child);\n",
+    "MediaQuery.withClampedTextScaling(maxScaleFactor: 1, child: child);\n",
+    "MediaQuery.withClampedTextScaling(minScaleFactor: 0.8, child: Text('x'), maxScaleFactor: 1.0);\n",
+  ]) assert.deepStrictEqual(lines(src), [1], src);
+  for (const src of [
+    "MediaQuery.withClampedTextScaling(maxScaleFactor: 1.5, child: child);\n",
+    "MediaQuery.withClampedTextScaling(minScaleFactor: 1.0, child: child);\n",
+    "// MediaQuery.withNoTextScaling(child: child);\n",
+  ]) assert.deepStrictEqual(lines(src), [], src);
+});
+
+test("fixed-text-size catches Flutter textScaleFactor and TextScaler.linear at 1.0 (issue #456)", () => {
+  const lines = (src) => scanSource(src, "scale.dart", { kind: "mobile" }).filter((f) => f.rule === "fixed-text-size").map((f) => f.line);
+  for (const src of [
+    "final a = Text('Hi', textScaleFactor: 1.0);\n",
+    "final b = Text('Hi', textScaleFactor: 1);\n",
+    "final c = MediaQuery.of(context).copyWith(textScaler: const TextScaler.linear(1.0));\n",
+  ]) assert.deepStrictEqual(lines(src), [1], src);
+  for (const src of [
+    "final d = Text('Hi', textScaleFactor: 1.5);\n",
+    "final e = MediaQuery.of(context).copyWith(textScaler: const TextScaler.linear(1.5));\n",
+  ]) assert.deepStrictEqual(lines(src), [], src);
+});
+
+test("fixed-text-size catches SwiftUI .custom(_:fixedSize:) (issue #458)", () => {
+  const lines = (src) => scanSource(src, "Fixed.swift", { kind: "mobile" }).filter((f) => f.rule === "fixed-text-size").map((f) => f.line);
+  assert.deepStrictEqual(lines('import SwiftUI\nlet a = Text("Hi").font(.custom("Inter", fixedSize: 17))\n'), [2]);
+  // Near miss: relativeTo: keeps the custom size scaling with Dynamic Type.
+  assert.deepStrictEqual(lines('import SwiftUI\nlet b = Text("Hi").font(.custom("Inter", size: 17, relativeTo: .body))\n'), []);
+});
+
+test("fixed-text-size catches SwiftUI .dynamicTypeSize pinned or capped at the default size (issue #579)", () => {
+  const lines = (src) => scanSource(src, "RootView.swift", { kind: "mobile" }).filter((f) => f.rule === "fixed-text-size").map((f) => f.line);
+  // Pin to one size, or cap at the default (.large) / below.
+  for (const src of [
+    "ContentView()\n    .dynamicTypeSize(.large)\n",
+    "ContentView()\n    .dynamicTypeSize(DynamicTypeSize.medium)\n",
+    "ContentView()\n    .dynamicTypeSize(...DynamicTypeSize.large)\n",
+    "ContentView()\n    .dynamicTypeSize(DynamicTypeSize.xSmall ... .large)\n",
+    "ContentView()\n    .dynamicTypeSize(... .medium)\n",
+    "ContentView()\n    .environment(\\.sizeCategory, .large)\n",
+    "ContentView()\n    .environment(\\.dynamicTypeSize, .large)\n",
+    "ContentView()\n    .environment(\\.sizeCategory, ContentSizeCategory.extraSmall)\n",
+  ]) assert.deepStrictEqual(lines(src), [2], src);
+  // Cap above the default still lets text grow; open-ended from-range too.
+  for (const src of [
+    "ContentView()\n    .dynamicTypeSize(...DynamicTypeSize.accessibility2)\n",
+    "ContentView()\n    .dynamicTypeSize(.xLarge ... .accessibility5)\n",
+    "ContentView()\n    .dynamicTypeSize(.large...)\n",
+    "ContentView()\n    .environment(\\.locale, .current)\n",
+  ]) assert.deepStrictEqual(lines(src), [], src);
+  // macOS-only files are already skipped by the Swift branch.
+  assert.deepStrictEqual(lines("import AppKit\nContentView()\n    .dynamicTypeSize(.large)\n"), []);
+  assert.deepStrictEqual(lines("#Preview {\n    ContentView()\n        .environment(\\.sizeCategory, .accessibilityExtraLarge)\n}\n"), []);
+  assert.deepStrictEqual(lines("struct ContentView_Previews: PreviewProvider {\n    static var previews: some View {\n        ContentView().dynamicTypeSize(.xxxLarge)\n    }\n}\nContentView()\n    .dynamicTypeSize(.large)\n"), [7]);
+});
+
+test("fixed-text-size catches Android style items with fixed dp sizes (issue #460)", () => {
+  const lines = (body) => scanSource(`<resources>\n  <style name="Caption">\n${body}\n  </style>\n</resources>\n`, "styles.xml")
+    .filter((f) => f.rule === "fixed-text-size").map((f) => f.line);
+  assert.deepStrictEqual(lines('    <item name="android:textSize">12dp</item>'), [3]);
+  // The same units as the attribute form.
+  assert.deepStrictEqual(lines('    <item name="android:textSize">12dip</item>'), [3]);
+  assert.deepStrictEqual(lines('    <item name="android:textSize">12px</item>'), [3]);
+  // Whitespace around the value, whitespace before ">" and single-quoted names.
+  assert.deepStrictEqual(lines('    <item name="android:textSize"> 12dp </item>'), [3]);
+  assert.deepStrictEqual(lines('    <item name="android:textSize" >12dp</item>'), [3]);
+  assert.deepStrictEqual(lines("    <item name='android:textSize'>12dp</item>"), [3]);
+  assert.deepStrictEqual(lines('    <item name="android:textSize" tools:ignore="SpUsage">12dp</item>'), [3]);
+  // Near miss: sp follows the user's text size setting.
+  assert.deepStrictEqual(lines('    <item name="android:textSize">12sp</item>'), []);
+  assert.deepStrictEqual(lines('    <item name="android:textSize"> 12sp </item>'), []);
+  assert.deepStrictEqual(lines('    <item name="android:textSize" tools:ignore="SpUsage">12sp</item>'), []);
+  assert.deepStrictEqual(lines('    <item name="android:textColor">#333333</item>'), []);
+});
+
+test("hover-only catches Vue, Svelte and Angular mouseenter handlers (issue #515)", () => {
+  const lines = (src, file, kind = "mobile") => scanSource(src, file, { kind }).filter((f) => f.rule === "hover-only").map((f) => f.line);
+  for (const [src, file] of [
+    ['<div @mouseenter="show = true">?</div>\n', "Tip.vue"],
+    ['<div @mouseover="show = true">?</div>\n', "Tip.vue"],
+    ['<div v-on:mouseenter="show = true">?</div>\n', "Tip.vue"],
+    ["<div on:mouseenter={open}>?</div>\n", "Tip.svelte"],
+    ["<div onmouseenter={open}>?</div>\n", "Tip.svelte"],
+    ["<div onmouseover={open}>?</div>\n", "Tip.svelte"],
+    ['<div (mouseenter)="show = true">?</div>\n', "tip.component.html"],
+    ['<div (mouseover)="show = true">?</div>\n', "tip.component.html"],
+  ]) assert.deepStrictEqual(lines(src, file), [1], src);
+  for (const [src, file] of [
+    ['<div @click="show = true">?</div>\n', "Tip.vue"],
+    ['<div @mouseleave="show = false">?</div>\n', "Tip.vue"],
+    ["<div on:click={open}>?</div>\n", "Tip.svelte"],
+    ['<div (click)="show = true">?</div>\n', "tip.component.html"],
+    ['<style>@media (hover: hover) { a:hover { color: red } }</style><div @mouseenter="x">?</div>\n', "Tip.vue"],
+  ]) assert.deepStrictEqual(lines(src, file), [], src);
+  assert.deepStrictEqual(lines('<div @mouseenter="show = true">?</div>\n', "Tip.vue", "web"), []);
+});
+
+test("hover-only catches pointerenter and pointerover handlers (issue #562)", () => {
+  const lines = (src, file, kind = "mobile") => scanSource(src, file, { kind }).filter((f) => f.rule === "hover-only").map((f) => f.line);
+  for (const [src, file] of [
+    ["<Pressable onPointerEnter={() => setShow(true)}>?</Pressable>\n", "Tip.tsx"],
+    ["<Pressable onPointerOver={() => setShow(true)}>?</Pressable>\n", "Tip.tsx"],
+    ['<div @pointerenter="show = true">?</div>\n', "Tip.vue"],
+    ['<div @pointerover="show = true">?</div>\n', "Tip.vue"],
+    ['<div v-on:pointerenter="show = true">?</div>\n', "Tip.vue"],
+    ["<div on:pointerenter={open}>?</div>\n", "Tip.svelte"],
+    ["<div onpointerenter={open}>?</div>\n", "Tip.svelte"],
+    ["<div onpointerover={open}>?</div>\n", "Tip.svelte"],
+    ['<div (pointerenter)="show = true">?</div>\n', "tip.component.html"],
+    ['<div (pointerover)="show = true">?</div>\n', "tip.component.html"],
+  ]) assert.deepStrictEqual(lines(src, file), [1], src);
+  for (const [src, file] of [
+    ["<Pressable onPointerDown={press}>?</Pressable>\n", "Tip.tsx"],
+    ["<Pressable onPointerUp={press}>?</Pressable>\n", "Tip.tsx"],
+    ["<Pressable onPointerLeave={() => setShow(false)}>?</Pressable>\n", "Tip.tsx"],
+    ['<div @pointerdown="show = true">?</div>\n', "Tip.vue"],
+    ['<style>@media (hover: hover) { a:hover { color: red } }</style><div @pointerenter="x">?</div>\n', "Tip.vue"],
+  ]) assert.deepStrictEqual(lines(src, file), [], src);
+  assert.deepStrictEqual(lines("<Pressable onPointerEnter={() => setShow(true)}>?</Pressable>\n", "Tip.tsx", "web"), []);
+});
+
+test("zoom-disabled reads user-scalable=false and any letter case (issue #514)", () => {
+  // Issue #514: browsers read any user-scalable keyword but yes as no, and viewport keys and values ignore case.
+  const lines = (content) =>
+    scanSource(`<meta name="viewport" content="width=device-width, ${content}">\n`, "index.html", { kind: "web" })
+      .filter((f) => f.rule === "zoom-disabled")
+      .map((f) => f.line);
+  for (const content of ["user-scalable=false", "user-scalable=NO", "USER-SCALABLE=no", "User-Scalable = False"]) {
+    assert.deepStrictEqual(lines(content), [1], content);
+  }
+  for (const content of ["user-scalable=yes", "user-scalable=1", "user-scalable=device-width", "USER-SCALABLE=YES", "USER-SCALABLE=01", "MAXIMUM-SCALE=1e1"]) {
+    assert.deepStrictEqual(lines(content), [], content);
+  }
+  // An attribute that only ends in the key is not a viewport setting.
+  const tag = (attr) => scanSource(`<div ${attr}></div>\n`, "index.html", { kind: "web" }).filter((f) => f.rule === "zoom-disabled");
+  assert.deepStrictEqual(tag("data-user-scalable=no"), []);
+  assert.deepStrictEqual(tag("DATA-MAXIMUM-SCALE=1"), []);
+});
+
+test("back-gesture ignores fullScreenGestureEnabled: false, the React Navigation default (issue #569)", () => {
+  const lines = (src) => scanSource(src, "App.tsx", { kind: "mobile" }).filter((f) => f.rule === "back-gesture").map((f) => f.line);
+  assert.deepStrictEqual(lines('<Stack.Screen name="Gallery" options={{ fullScreenGestureEnabled: false }} />\n'), []);
+  assert.deepStrictEqual(lines('<Stack.Screen fullScreenGestureEnabled={false} />\n'), []);
+  assert.deepStrictEqual(lines("options.fullScreenGestureEnabled = false;\n"), []);
+  assert.deepStrictEqual(lines('<Stack.Screen name="Gallery" options={{ fullScreenGestureEnabled: true }} />\n'), []);
+  assert.deepStrictEqual(lines('<Stack.Screen name="Checkout" options={{ gestureEnabled: false }} />\n'), [1]);
+  assert.deepStrictEqual(lines('<Stack.Screen gestureEnabled={false} />\n'), [1]);
+  assert.deepStrictEqual(lines("options.gestureEnabled = false;\n"), [1]);
+  assert.deepStrictEqual(lines('<Stack.Screen name="Checkout" options={{ gestureEnabled: false, fullScreenGestureEnabled: false }} />\n'), [1]);
+});
+
+test("back-gesture catches UIKit navigation item back-button hiding (issue #517)", () => {
+  const hits = (source) => scanSource(source, "DetailViewController.swift", { kind: "mobile" })
+    .filter((finding) => finding.rule === "back-gesture")
+    .map((finding) => finding.line);
+  assert.deepStrictEqual(hits("navigationItem.hidesBackButton = true\n"), [1]);
+  assert.deepStrictEqual(hits("self.navigationItem.hidesBackButton = true\n"), [1]);
+  assert.deepStrictEqual(hits("hidesBackButton = true\n"), [1]);
+  assert.deepStrictEqual(hits("setHidesBackButton(true, animated: true)\n"), [1]);
+  assert.deepStrictEqual(hits("self.navigationItem.setHidesBackButton(true, animated: false)\n"), [1]);
+  assert.deepStrictEqual(hits(".navigationBarBackButtonHidden(true)\n"), [1]);
+  assert.deepStrictEqual(hits("navigationItem.hidesBackButton = false\n"), []);
+  assert.deepStrictEqual(hits("navigationItem.setHidesBackButton(false, animated: true)\n"), []);
+  assert.deepStrictEqual(hits("// navigationItem.hidesBackButton = true\n"), []);
+  assert.deepStrictEqual(hits("otherNavigationItem.hidesBackButton = true\n"), []);
+});
+
+test("decorative-blob flags blurred colored blobs and stays quiet otherwise (issue #393)", () => {
+  const blobLines = (src) =>
+    scanSource(src, "Hero.tsx", { kind: "web" }).filter((f) => f.rule === "decorative-blob").map((f) => f.line);
+  const hero = `export const Hero = () => (
+  <div className="relative">
+    <div className="absolute -top-24 -left-24 h-72 w-72 rounded-full bg-purple-500/30 blur-3xl" />
+    <div className="pointer-events-none absolute right-0 top-1/3 size-96 rounded-full bg-indigo-400 opacity-20 blur-[120px]" />
+  </div>
+);
+`;
+  assert.deepStrictEqual(blobLines(hero), [3, 4]);
+  assert.deepStrictEqual(blobLines(`<div className="backdrop-blur-xl rounded-full bg-white/10" />\n`), []);
+  assert.deepStrictEqual(blobLines(`<img className="absolute inset-0 blur-sm" src="a.jpg" />\n`), []);
+  assert.deepStrictEqual(blobLines(`<div className="absolute rounded-full blur-3xl bg-zinc-200" />\n`), []);
+  assert.deepStrictEqual(blobLines(`<img className="absolute inset-0 blur-2xl" src="a.jpg" />\n`), []);
+  assert.deepStrictEqual(blobLines(`<div className="absolute rounded-full bg-white bg-opacity-50 blur-3xl" />\n`), []);
+});
+
+test("decorative-blob flags plain CSS blobs in stylesheets and style blocks (issue #574)", () => {
+  const blob = (src, file) =>
+    scanSource(src, file, { kind: "web" }).filter((f) => f.rule === "decorative-blob").map((f) => f.rule);
+  const cssBlob = `.blob {
+  position: absolute;
+  border-radius: 50%;
+  filter: blur(80px);
+  background: #7c3aed;
+}
+`;
+  assert.deepStrictEqual(blob(cssBlob, "hero.css"), ["decorative-blob"]);
+  assert.deepStrictEqual(blob(cssBlob, "hero.scss"), ["decorative-blob"]);
+  assert.deepStrictEqual(blob(cssBlob, "hero.less"), ["decorative-blob"]);
+  assert.deepStrictEqual(
+    blob(
+      `<template><div class="blob" /></template>
+<style>
+.blob { position: absolute; border-radius: 9999px; filter: blur(64px); background: rgb(236 72 153 / 0.4); }
+</style>
+`,
+      "Hero.vue",
+    ),
+    ["decorative-blob"],
+  );
+  assert.deepStrictEqual(
+    blob(
+      `<div class="blob"></div>
+<style>
+.blob { position: fixed; border-radius: 50%; filter: blur(80px); background: #7c3aed; }
+</style>
+`,
+      "Hero.svelte",
+    ),
+    ["decorative-blob"],
+  );
+  assert.deepStrictEqual(
+    blob(
+      `---
+const title = "Hero";
+---
+<div class="blob"></div>
+<style>
+.blob { position: absolute; border-radius: 50%; filter: blur(80px); background: #7c3aed; }
+</style>
+`,
+      "Hero.astro",
+    ),
+    ["decorative-blob"],
+  );
+  // Tailwind path still works.
+  assert.deepStrictEqual(blob(`<div className="absolute rounded-full blur-3xl bg-violet-500/30" />\n`, "Hero.tsx"), ["decorative-blob"]);
+  // Near misses stay quiet.
+  assert.deepStrictEqual(blob(`.blob { position: absolute; border-radius: 50%; filter: blur(8px); background: #7c3aed; }\n`, "a.css"), []);
+  assert.deepStrictEqual(blob(`.blob { position: absolute; border-radius: 50%; backdrop-filter: blur(80px); background: #7c3aed; }\n`, "a.css"), []);
+  assert.deepStrictEqual(blob(`.blob { position: absolute; border-radius: 50%; filter: blur(80px); background: #e5e7eb; }\n`, "a.css"), []);
+  assert.deepStrictEqual(blob(`.blob { position: absolute; border-radius: 8px; filter: blur(80px); background: #7c3aed; }\n`, "a.css"), []);
+  assert.deepStrictEqual(blob(`.blob { border-radius: 50%; filter: blur(80px); background: #7c3aed; }\n`, "a.css"), []);
+});
+
+
+test("welcome-back flags a name printed by an ERB or EJS output tag", () => {
+  const lines = (src, file) => scanSource(src, file).filter((f) => f.rule === "welcome-back").map((f) => f.line);
+  assert.deepStrictEqual(lines("<h1>Hello, <%= @user.name %></h1>\n<h1>Welcome back, <%= name %>!</h1>\n", "a.html.erb"), [1, 2]);
+  assert.deepStrictEqual(lines("<h1>Hi, <%- user.name %></h1>\n", "a.ejs"), [1]);
+  assert.deepStrictEqual(lines("<p>Hello, <%- if admin %><% end %></p>\n", "a.html.erb"), []);
+  // A control tag prints nothing, and prose after the tag is not a greeting.
+  assert.deepStrictEqual(lines("<p>Hello, <% if admin %>x<% end %></p>\n<p>Hello, <%= name %> and team are listed below.</p>\n", "a.html.erb"), []);
+});
+
+test("invented-stat reads android:text in Android layout XML, not preview text or strings (issue #586)", () => {
+  const lines = (src, file) => scanSource(src, file, { kind: "mobile" }).filter((f) => f.rule === "invented-stat").map((f) => f.line);
+  const layout = `<LinearLayout>
+    <TextView android:text="98%" />
+    <TextView android:text="12k+" />
+    <TextView
+        android:id="@+id/stat"
+        android:text='+24%' />
+    <TextView android:text="1.2M" />
+</LinearLayout>
+`;
+  assert.deepStrictEqual(lines(layout, "res/layout/fragment_stats.xml"), [2, 3, 6, 7]);
+  // Preview-only text, string references, prose, sizes and string resources stay quiet.
+  assert.deepStrictEqual(lines('<TextView tools:text="98%" />\n', "res/layout/a.xml"), []);
+  assert.deepStrictEqual(lines('<TextView android:text="@string/uptime" />\n', "res/layout/a.xml"), []);
+  assert.deepStrictEqual(lines('<TextView android:text="Save 20% today" />\n', "res/layout/a.xml"), []);
+  assert.deepStrictEqual(lines('<TextView android:layout_width="100dp" />\n', "res/layout/a.xml"), []);
+  assert.deepStrictEqual(lines('<resources>\n    <string name="uptime">98%</string>\n</resources>\n', "res/values/strings.xml"), []);
+});
+
+test("unvirtualized-list catches a list mapped inside KeyboardAwareScrollView (issue #620)", () => {
+  const lines = (src) => scanSource(src, "List.tsx", { kind: "mobile" }).filter((f) => f.rule === "unvirtualized-list").map((f) => f.line);
+  const rows = "{items.map((i) => <Row key={i.id} />)}";
+  // Both packages export this name, and it is a plain ScrollView underneath.
+  for (const pkg of ["react-native-keyboard-aware-scroll-view", "react-native-keyboard-controller"]) {
+    const src = `import { KeyboardAwareScrollView } from "${pkg}";\n<KeyboardAwareScrollView>${rows}</KeyboardAwareScrollView>\n`;
+    assert.deepStrictEqual(lines(src), [2]);
+  }
+  assert.deepStrictEqual(lines(`<KeyboardAwareScrollView\n  contentContainerStyle={styles.form}\n>\n  ${rows}\n</KeyboardAwareScrollView>\n`), [1]);
+  // Nested either way round, the open and close tags pair up like two ScrollViews do.
+  const nested = (outer, inner) => `<${outer}>\n  <${inner}>\n    ${rows}\n  </${inner}>\n</${outer}>\n`;
+  assert.deepStrictEqual(lines(nested("ScrollView", "KeyboardAwareScrollView")), lines(nested("ScrollView", "ScrollView")));
+  assert.deepStrictEqual(lines(nested("KeyboardAwareScrollView", "ScrollView")), lines(nested("ScrollView", "ScrollView")));
+  assert.deepStrictEqual(lines(`<KeyboardAwareScrollView>\n  <ScrollView horizontal>${rows}</ScrollView>\n</KeyboardAwareScrollView>\n`), []);
+  assert.deepStrictEqual(lines(`<ScrollView>\n  <KeyboardAwareScrollView horizontal>${rows}</KeyboardAwareScrollView>\n</ScrollView>\n`), []);
+  // A horizontal scroller and the already virtualized KeyboardAwareFlatList stay quiet.
+  assert.deepStrictEqual(lines(`<KeyboardAwareScrollView horizontal>${rows}</KeyboardAwareScrollView>\n`), []);
+  assert.deepStrictEqual(lines(`<KeyboardAwareFlatList data={items} renderItem={({ item }) => <Row item={item} />} />\n`), []);
+});
+
+test("focus-removed flags outline: none inside a :focus-visible rule (issue #618)", () => {
+  const lines = (src, file = "a.css") =>
+    scanSource(src, file, { kind: "web" }).filter((f) => f.rule === "focus-removed").map((f) => f.line);
+  // Flagged: removing the outline directly in a :focus-visible rule with no replacement.
+  assert.deepStrictEqual(lines("button:focus-visible { outline: none; }\n"), [1]);
+  assert.deepStrictEqual(lines("*:focus-visible { outline: none; }\n"), [1]);
+  assert.deepStrictEqual(lines(".btn:focus-visible { outline: 0; }\n"), [1]);
+  // A :focus-visible rule that only removes the outline must not enter visibleFor and hide another removal.
+  assert.deepStrictEqual(lines(".btn:focus-visible { outline: none; }\n.btn:focus { outline: none; }\n"), [1, 2]);
+  assert.deepStrictEqual(lines("*:focus-visible { outline: none; }\n.card:focus { outline: none; }\n"), [1, 2]);
+  // A compound negation like :not(.disabled:focus-visible) still matches keyboard-focused enabled buttons.
+  assert.deepStrictEqual(lines(".btn:focus:not(.disabled:focus-visible) { outline: none; }\n"), [1]);
+  // Quiet: :not(:focus-visible), a ring in the same rule, longhand restoration, or a separate :focus-visible rule that draws an outline.
+  assert.deepStrictEqual(lines(".btn:focus:not(:focus-visible) { outline: none; }\n"), []);
+  assert.deepStrictEqual(lines(".btn:focus-visible { outline: none; box-shadow: 0 0 0 2px blue; }\n"), []);
+  assert.deepStrictEqual(lines(".btn:focus-visible { outline: none; outline-style: solid; outline-width: 2px; outline-color: blue; }\n"), []);
+  assert.deepStrictEqual(lines(".btn:focus-visible { outline: none; }\n.btn:focus-visible { outline: 2px solid; }\n"), []);
+  assert.deepStrictEqual(lines(".btn:focus { outline: 0; outline-style: solid; }\n"), [1]);
+  assert.deepStrictEqual(lines(".btn:focus { outline-width: 0; outline-style: solid; }\n"), [1]);
+  assert.deepStrictEqual(lines(".btn:focus { outline: 0; outline-style: solid; outline-width: 2px; }\n"), []);
+  assert.deepStrictEqual(lines(".btn:focus-visible { outline: none; outline-style: solid; outline-color: transparent; outline-color: blue; }\n"), []);
+  assert.deepStrictEqual(lines(".btn:focus-visible { outline: none; outline-style: solid; outline-color: blue; outline-color: transparent; }\n"), [1]);
+});
+
+test("tracked-caps-label reads quoted attribute values in table header selectors (issue #626)", () => {
+  const lines = (selector) =>
+    scanSource(`${selector} {\n  text-transform: uppercase;\n  letter-spacing: 0.1em;\n}\n`, "a.css")
+      .filter((f) => f.rule === "tracked-caps-label")
+      .map((f) => f.line);
+  for (const q of ['"', "'"]) {
+    // A `)` or `]` inside quotes does not end the group, so the quoted thead or th is not the selector's.
+    assert.deepStrictEqual(lines(`.eyebrow:not([data-x=${q}) thead${q}])`), [2], q);
+    assert.deepStrictEqual(lines(`.eyebrow[title=${q}a] th${q}]`), [2], q);
+  }
+  // A space inside quotes does not split the compound selector: this one is still a th.
+  assert.deepStrictEqual(lines('th[title="a] b"]'), []);
 });
