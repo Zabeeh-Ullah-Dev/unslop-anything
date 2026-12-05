@@ -3380,6 +3380,31 @@ const rules = [
           const around = code.slice(Math.max(0, m.index - 160), m.index + 160);
           if (/\.(?:tracking|kerning)\(\s*[1-9]/.test(around)) hits.push(m.index);
         }
+        // A literal already in capitals, or .uppercased(), with .tracking or
+        // .kerning in the modifier chain (#551). SwiftUI puts the spacing in
+        // modifiers after the Text call, so capsText cannot be reused here:
+        // it expects the spacing inside the Text(...) call and reads
+        // .toUpperCase( / .uppercase(, not Swift's .uppercased(). The bar
+        // stays the same: three or more capitals, no lower-case letters.
+        for (const m of matches(/Text\(\s*"([^"\n]*)"(\.uppercased\(\s*\))?\s*\)/, code)) {
+          const text = m[2] ? m[1].toUpperCase() : m[1];
+          if (/[a-z]/.test(text) || (text.match(/[A-Z]/g) || []).length < 3) continue;
+          // The modifier chain is the rest of the Text line plus the lines
+          // that follow it starting with a dot; it stops at the first line
+          // that is not a modifier, so a later view cannot lend its spacing.
+          const rest = code.slice(m.index + m[0].length, m.index + m[0].length + 600);
+          const lines = rest.split("\n");
+          let chain = lines[0];
+          for (let i = 1; i < lines.length; i++) {
+            if (/^\s*\./.test(lines[i])) chain += `\n${lines[i]}`;
+            else break;
+          }
+          // A chain that also has .textCase(.uppercase) is already reported
+          // once by the loop above; reporting here too would double-count.
+          if (/\.textCase\(\s*\.uppercase\s*\)/.test(chain)) continue;
+          const spacing = /\.(?:tracking|kerning)\(\s*(\d+(?:\.\d+)?)/.exec(chain);
+          if (spacing && +spacing[1] >= 1) hits.push(m.index);
+        }
       }
       const capsText = (m) => {
         const open = code.lastIndexOf("Text(", m.index);
