@@ -3101,9 +3101,18 @@ const rules = [
         // Issue #554: Kotlin pins text size with fontScale = 1f, .dp.toSp(), and
         // setTextSize in DIP/PX. COMPLEX_UNIT_SP and textSize = 14f (sp by default)
         // still follow the user's setting and stay quiet.
-        kotlin: /\bfontScale\s*=\s*1(?:\.0+)?f\b|\d+\s*\.\s*dp\s*\.\s*toSp\s*\(|\.setTextSize\s*\(\s*TypedValue\s*\.\s*COMPLEX_UNIT_(?:DIP|PX)\b/,
+        // CodeRabbit follow-up on PR #701: setTextSize also runs with an implicit
+        // receiver (inside apply) and with imported, unqualified COMPLEX_UNIT_*
+        // constants; .dp.toSp() also runs on variables and expressions, not only
+        // on literals, so the conversion suffix is matched on its own.
+        kotlin: /\bfontScale\s*=\s*1(?:\.0+)?f\b|(?:\.|(?<![\w.]))dp\s*\.\s*toSp\s*\(|(?:\.|(?<![\w.]))setTextSize\s*\(\s*(?:TypedValue\s*\.\s*)?COMPLEX_UNIT_(?:DIP|PX)\b/,
       }[stack];
-      const hits = [...matches(re, code)].map((m) => m.index);
+      // CodeRabbit follow-up on PR #701: blankComments keeps strings, so the
+      // Kotlin patterns must not read string contents ("fontScale = 1f" inside
+      // a literal is not an assignment). blankLiterals keeps offsets, so hit
+      // lines are unchanged.
+      const source = stack === "kotlin" ? blankLiterals(code, stack) : code;
+      const hits = [...matches(re, source)].map((m) => m.index);
       if (stack === "dart") {
         // Issue #516: withClampedTextScaling only turns scaling off when maxScaleFactor is 1.
         for (const m of matches(/MediaQuery\.withClampedTextScaling\s*\(/, code)) {
