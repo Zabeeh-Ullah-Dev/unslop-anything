@@ -4698,6 +4698,28 @@ Widget quiet2() => Text('FAQ');`,
   );
 });
 
+test("tracked-caps-label catches SwiftUI caps and .uppercased() labels with tracking (issue #551)", () => {
+  const findings = (src) => scanSource(src, "Header.swift")
+    .filter((f) => f.rule === "tracked-caps-label").map((f) => f.line);
+
+  // The issue's repro: a literal already in capitals, and .uppercased().
+  assert.deepStrictEqual(findings('Text("OVERVIEW")\n  .font(.caption)\n  .tracking(2)\n'), [1]);
+  assert.deepStrictEqual(findings('Text("Overview".uppercased())\n  .font(.caption)\n  .tracking(2)\n'), [1]);
+  assert.deepStrictEqual(findings('Text("OVERVIEW")\n  .font(.caption)\n  .kerning(1.5)\n'), [1]);
+  assert.deepStrictEqual(findings('Text("OVERVIEW").tracking(2)'), [1]);
+  // Near misses stay quiet: fewer than three capitals, sentence case, a
+  // spacing below 1, and no spacing at all.
+  assert.deepStrictEqual(findings('Text("OK").tracking(2)'), []);
+  assert.deepStrictEqual(findings('Text("Overview").tracking(2)'), []);
+  assert.deepStrictEqual(findings('Text("OVERVIEW").tracking(0.5)'), []);
+  assert.deepStrictEqual(findings('Text("OVERVIEW")'), []);
+  assert.deepStrictEqual(findings('Text("OK".uppercased()).tracking(2)'), []);
+  // The existing .textCase(.uppercase) case still reports once per line,
+  // even when the literal is already in capitals.
+  assert.deepStrictEqual(findings('Text("Overview")\n  .textCase(.uppercase)\n  .tracking(2)\n'), [2]);
+  assert.deepStrictEqual(findings('Text("OVERVIEW").textCase(.uppercase).tracking(2)'), [1]);
+});
+
 test("tracked-caps-label checks SwiftUI kerning, tracking and the spacing threshold (issue #571)", () => {
   const findings = (...modifiers) => scanSource(
     ['Text("Overview")', ...modifiers.map((modifier) => `    ${modifier}`)].join("\n"),
