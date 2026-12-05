@@ -7852,6 +7852,8 @@ test("fixed-text-size reads Kotlin fontScale = 1f, .dp.toSp() and setTextSize in
     ["val size = 14\nsize.dp.toSp()\n", 2],
     ["val x = (12 + 2).dp.toSp()\n", 1],
     ["val dp = 14.dp\nwith(LocalDensity.current) { dp.toSp() }\n", 2],
+    ["TextView(context).apply {\n  setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14f)\n}\n", 2],
+    ["import android.util.TypedValue.COMPLEX_UNIT_PX\nlabel.setTextSize(COMPLEX_UNIT_PX, 14f)\n", 2],
   ]) assert.deepStrictEqual(lines(src), [line], src);
   // Near misses: sp follows the user's text size setting, and a Density with
   // no fontScale pins nothing.
@@ -7869,6 +7871,8 @@ test("fixed-text-size reads Kotlin fontScale = 1f, .dp.toSp() and setTextSize in
     "TextView(context).apply { setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f) }\n",
     "label.setTextSize(COMPLEX_UNIT_SP, 14f)\n",
     "val mydp = 14\nmydp.toSp()\n",
+    "@Preview(name = \"Default\", fontScale = 1f)\n@Composable\nfun DefaultPreview() {}\n",
+    "@PreviewFontScale\n@Preview(fontScale = 1.0f, showBackground = true)\n@Composable\nfun ScalePreview() {}\n",
   ]) assert.deepStrictEqual(lines(src), [], src);
 });
 
