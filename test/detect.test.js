@@ -7438,6 +7438,28 @@ test("fixed-text-size catches Android style items with fixed dp sizes (issue #46
   assert.deepStrictEqual(lines('    <item name="android:textColor">#333333</item>'), []);
 });
 
+test("fixed-text-size reads Kotlin fontScale = 1f, .dp.toSp() and setTextSize in dp or px (issue #554)", () => {
+  const lines = (src) => scanSource(src, "Main.kt").filter((f) => f.rule === "fixed-text-size").map((f) => f.line);
+  for (const [src, line] of [
+    ["CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, fontScale = 1f)) {\n  content()\n}\n", 1],
+    ["CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, fontScale = 1.0f)) {\n  content()\n}\n", 1],
+    ["override fun attachBaseContext(newBase: Context) {\n  val config = newBase.resources.configuration\n  config.fontScale = 1f\n}\n", 3],
+    ["Text(\"Total\", fontSize = with(LocalDensity.current) { 14.dp.toSp() })\n", 1],
+    ["label.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14f)\n", 1],
+    ["label.setTextSize(TypedValue.COMPLEX_UNIT_PX, 14f)\n", 1],
+  ]) assert.deepStrictEqual(lines(src), [line], src);
+  // Near misses: sp follows the user's text size setting, and a Density with
+  // no fontScale pins nothing.
+  for (const src of [
+    "label.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)\n",
+    "textView.textSize = 14f\n",
+    "val density = Density(density = 2f)\n",
+    "Text(\"Total\", fontSize = 14.sp)\n",
+    "Text(\"Hi\", style = MaterialTheme.typography.bodyLarge)\n",
+    "CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, fontScale = 1.5f)) {\n  content()\n}\n",
+  ]) assert.deepStrictEqual(lines(src), [], src);
+});
+
 test("hover-only catches Vue, Svelte and Angular mouseenter handlers (issue #515)", () => {
   const lines = (src, file, kind = "mobile") => scanSource(src, file, { kind }).filter((f) => f.rule === "hover-only").map((f) => f.line);
   for (const [src, file] of [
