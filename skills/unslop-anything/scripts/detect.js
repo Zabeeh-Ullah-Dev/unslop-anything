@@ -3041,7 +3041,7 @@ const rules = [
     id: "fixed-text-size",
     family: "accessibility",
     severity: "noticeable",
-    stacks: ["swift", "js", "dart", "xml"],
+    stacks: ["swift", "js", "dart", "xml", "kotlin"],
     message: "Text that ignores the user's text size setting.",
     fix: "Use platform text styles (.body, MaterialTheme.typography, textTheme) or scale custom sizes (relativeTo:, UIFontMetrics, sp). Then check the screen at the largest size.",
     find({ code, stack }) {
@@ -3098,6 +3098,10 @@ const rules = [
         dart: /textScaleFactor:\s*1(?:\.0+)?(?![\d.])|MediaQuery\.withNoTextScaling\s*\(|TextScaler\.noScaling|textScaler:\s*(?:const\s+)?TextScaler\.linear\(\s*1(?:\.0)?\s*\)/,
         // Issue #460: styles set the same size through <item name="android:textSize">12dp</item>.
         xml: /android:textSize(?:=["']|["'][^<>]{0,200}>\s*)\d+(?:\.\d+)?(?:dp|px|dip)\s*["'<]/,
+        // Issue #554: Kotlin pins text size with fontScale = 1f, .dp.toSp(), and
+        // setTextSize in DIP/PX. COMPLEX_UNIT_SP and textSize = 14f (sp by default)
+        // still follow the user's setting and stay quiet.
+        kotlin: /\bfontScale\s*=\s*1(?:\.0+)?f\b|\d+\s*\.\s*dp\s*\.\s*toSp\s*\(|\.setTextSize\s*\(\s*TypedValue\s*\.\s*COMPLEX_UNIT_(?:DIP|PX)\b/,
       }[stack];
       const hits = [...matches(re, code)].map((m) => m.index);
       if (stack === "dart") {
