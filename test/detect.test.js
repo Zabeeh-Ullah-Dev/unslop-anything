@@ -4852,6 +4852,8 @@ test("tracked-caps-label catches SwiftUI caps and .uppercased() labels with trac
   assert.deepStrictEqual(findings('Text("OVERVIEW").tracking(0.5)'), []);
   assert.deepStrictEqual(findings('Text("OVERVIEW")'), []);
   assert.deepStrictEqual(findings('Text("OK".uppercased()).tracking(2)'), []);
+  assert.deepStrictEqual(findings('Text("OVERVIEW")\n  .tracking(0.5)\n  .kerning(2)\n'), [1]);
+  assert.deepStrictEqual(findings('VStack { Text("OVERVIEW"); Text("Details").tracking(2) }\n'), []);
   // The existing .textCase(.uppercase) case still reports once per line,
   // even when the literal is already in capitals.
   assert.deepStrictEqual(findings('Text("Overview")\n  .textCase(.uppercase)\n  .tracking(2)\n'), [2]);
