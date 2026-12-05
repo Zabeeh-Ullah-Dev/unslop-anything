@@ -7447,6 +7447,15 @@ test("fixed-text-size reads Kotlin fontScale = 1f, .dp.toSp() and setTextSize in
     ["Text(\"Total\", fontSize = with(LocalDensity.current) { 14.dp.toSp() })\n", 1],
     ["label.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14f)\n", 1],
     ["label.setTextSize(TypedValue.COMPLEX_UNIT_PX, 14f)\n", 1],
+    // CodeRabbit follow-up on PR #701: implicit receivers, nonliteral .dp.toSp()
+    // receivers, and imported, unqualified COMPLEX_UNIT_* constants.
+    ["TextView(context).apply { setTextSize(TypedValue.COMPLEX_UNIT_PX, 14f) }\n", 1],
+    ["TextView(context).apply { setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14f) }\n", 1],
+    ["label.setTextSize(COMPLEX_UNIT_DIP, 14f)\n", 1],
+    ["label.setTextSize(COMPLEX_UNIT_PX, 14f)\n", 1],
+    ["val size = 14\nsize.dp.toSp()\n", 2],
+    ["val x = (12 + 2).dp.toSp()\n", 1],
+    ["val dp = 14.dp\nwith(LocalDensity.current) { dp.toSp() }\n", 2],
   ]) assert.deepStrictEqual(lines(src), [line], src);
   // Near misses: sp follows the user's text size setting, and a Density with
   // no fontScale pins nothing.
@@ -7457,6 +7466,13 @@ test("fixed-text-size reads Kotlin fontScale = 1f, .dp.toSp() and setTextSize in
     "Text(\"Total\", fontSize = 14.sp)\n",
     "Text(\"Hi\", style = MaterialTheme.typography.bodyLarge)\n",
     "CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, fontScale = 1.5f)) {\n  content()\n}\n",
+    // CodeRabbit follow-up on PR #701: string contents are not code, and SP
+    // stays quiet even with an implicit receiver or an imported constant.
+    "val example = \"fontScale = 1f\"\n",
+    "val s = \"label.setTextSize(TypedValue.COMPLEX_UNIT_PX, 14f)\"\n",
+    "TextView(context).apply { setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f) }\n",
+    "label.setTextSize(COMPLEX_UNIT_SP, 14f)\n",
+    "val mydp = 14\nmydp.toSp()\n",
   ]) assert.deepStrictEqual(lines(src), [], src);
 });
 
