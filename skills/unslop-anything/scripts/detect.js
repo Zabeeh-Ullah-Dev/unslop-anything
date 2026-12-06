@@ -5078,7 +5078,13 @@ const rules = [
       // unleash and elevate your are read in every form: unleashed, unleashing, elevating your (#785).
       const re = /unlock (?:your|the) (?:full )?potential|\bseamless(?:ly)?\b|\beffortless(?:ly)?\b|\bsupercharg(?:e|es|ed|ing)\b|all in one place|\bnext[- ]level\b|\belevat(?:e|es|ed|ing) your\b|\bgame(?:[- ]?chang(?:er|ing)|[- ]changers)\b|\brevolutioni[sz](?:e|es|ed|ing)\b|\bunleash(?:es|ed|ing)?\b|\bempower(?:s|ing)? you|\bstreamline your\b|\bcutting[- ]edge\b|\bharness the power\b|\bfast[- ]paced world\b|\bsay goodbye to\b|\ball[- ]in[- ]one\b|\bboost your productivity\b|\btransform the way you\b|\bblazing(?:ly)?[- ]fast\b|\blightning[- ]fast\b/i;
       const hits = [];
+      // A phrase inside a class or className attribute value (`className="lightning-fast"`)
+      // is a class name, not copy (#901). The identifier guard below only skips matches
+      // next to identifier characters, and the quotes around the value dodge it, so the
+      // quoted value ranges are collected up front.
+      const classValues = [...matches(/\b(?:className|class)\s*=\s*(?:"[^"]*"|'[^']*')/, code)].map((m) => [m.index, m.index + m[0].length]);
       for (const m of matches(re, code)) {
+        if (classValues.some(([start, end]) => m.index >= start && m.index < end)) continue;
         // The line up to the match, at most 300 characters back.
         const back = code.slice(Math.max(0, m.index - 300), m.index);
         const before = back.slice(back.lastIndexOf("\n") + 1);
