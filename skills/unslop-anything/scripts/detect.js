@@ -1525,6 +1525,34 @@ function ownerTag(code, index) {
   return null;
 }
 
+// The quoted value ranges of class/className attributes in opening tags
+// (#901). Each tag is read from its own `<` with walkTag, so a `class = "..."`
+// inside another attribute's quoted value (title='Service class = "seamless"')
+// is never a candidate — the walk reports that position inside a quote — and
+// a className after a very long attribute value still counts, because there is
+// no lookback window like ownerTag's. The name must start at a word boundary,
+// so `myclass="..."` is not one, while `:class` and `x-bind:class` still are.
+// Ranges arrive in source order.
+function classValueRanges(code) {
+  const ranges = [];
+  const attrRe = /(?:[:@])?(?:className|class)(?![\w:.-])\s*=\s*(["'])/y;
+  for (const tag of code.matchAll(/<[A-Za-z][\w.:-]*/g)) {
+    walkTag(code, tag.index + tag[0].length, (i, quote) => {
+      if (quote !== null) return;
+      const ch = code[i];
+      if (ch !== "c" && ch !== ":" && ch !== "@") return;
+      if (/\w/.test(code[i - 1] ?? "")) return;
+      attrRe.lastIndex = i;
+      const attr = attrRe.exec(code);
+      if (!attr) return;
+      const valueStart = i + attr[0].length - 1;
+      const valueEnd = code.indexOf(attr[1], valueStart + 1);
+      if (valueEnd !== -1) ranges.push([valueStart, valueEnd + 1]);
+    });
+  }
+  return ranges;
+}
+
 // A function that says whether an index sits inside a table header element: the nearest <thead>
 // or <TableHeader> tag before it is an opening one. A generic cell component (TableCell) is a
 // column header only in this context (#500). The tags are listed once, then looked up by binary
@@ -5081,15 +5109,13 @@ const rules = [
       // A phrase inside a class or className attribute value (`className="lightning-fast"`)
       // is a class name, not copy (#901). The identifier guard below only skips matches
       // next to identifier characters, and the quotes around the value dodge it, so the
-      // quoted value ranges are collected up front. Only a value that belongs to a real
-      // opening tag counts: the same words in visible prose (`Service class = "seamless"`)
-      // stay findings, so each candidate is checked against ownerTag, which reads the
-      // tag with walkTag and skips quoted values and {...} expressions. Both the ranges
-      // and the phrase matches arrive in source order, so one forward cursor checks
-      // membership in linear time instead of scanning every range per match.
-      const classValues = [...matches(/\b(?:className|class)\s*=\s*(?:"[^"]*"|'[^']*')/, code)]
-        .filter((m) => ownerTag(code, m.index) !== null)
-        .map((m) => [m.index, m.index + m[0].length]);
+      // quoted value ranges are collected up front. classValueRanges reads each tag
+      // from its own `<`, so a `class = "..."` inside another attribute's quoted value
+      // (title='Service class = "seamless"') is never a candidate, and a className
+      // after a very long attribute value still counts. Both the ranges and the phrase
+      // matches arrive in source order, so one forward cursor checks membership in
+      // linear time instead of scanning every range per match.
+      const classValues = classValueRanges(code);
       let range = 0;
       for (const m of matches(re, code)) {
         while (range < classValues.length && m.index >= classValues[range][1]) range++;
