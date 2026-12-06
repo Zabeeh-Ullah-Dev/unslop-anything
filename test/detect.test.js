@@ -625,6 +625,16 @@ test("buzzword-copy flags blazing fast and lightning-fast (issue #848)", () => {
   // the last `<`" check would get wrong.
   assert.deepStrictEqual(buzz('<div title="a > b" className="lightning-fast">New</div>\n', "Hero.tsx"), []);
   assert.deepStrictEqual(buzz('<div data-x={a > b} className="seamless">New</div>\n', "Hero.tsx"), []);
+  // A `class = "..."` inside another attribute's quoted value is prose, not
+  // an attribute: the tooltip's finding stays (#901 round 3).
+  assert.deepStrictEqual(buzz(`<div title='Service class = "seamless"'>New</div>\n`, "Hero.tsx"), [1]);
+  assert.deepStrictEqual(buzz(`<div title="Service class = 'seamless'">New</div>\n`, "Hero.tsx"), [1]);
+  assert.deepStrictEqual(buzz(`<div title="class = 'blazing fast'">New</div>\n`, "Hero.tsx"), [1]);
+  // A genuine class value stays quiet even when the opening tag is very long:
+  // the exclusion reads the tag from its own `<`, not from a lookback window.
+  const longTitle = "x".repeat(1001);
+  assert.deepStrictEqual(buzz(`<div title="${longTitle}" className="lightning-fast">New</div>\n`, "Hero.tsx"), []);
+  assert.deepStrictEqual(buzz(`<div title="${longTitle}" class="seamless">New</div>\n`, "Hero.tsx"), []);
   // Many repeated tags still flag every visible phrase: the range check is a
   // forward cursor over the class ranges, not a scan of every range per match.
   const repeated = Array.from({ length: 200 }, () => '<div class="card">Seamless builds</div>').join("\n") + "\n";
