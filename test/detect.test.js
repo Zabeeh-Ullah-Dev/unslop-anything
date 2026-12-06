@@ -601,6 +601,19 @@ test("buzzword-copy flags blazing fast and lightning-fast (issue #848)", () => {
   assert.deepStrictEqual(buzz("<p>Lightning Network payments</p>\n", "Hero.tsx"), []);
   assert.deepStrictEqual(buzz('<div className="lightning-fast-icon">New</div>\n', "Hero.tsx"), []);
   assert.deepStrictEqual(buzz('<div className="blazing-fast-icon">New</div>\n', "Hero.tsx"), []);
+  // A phrase that is the whole class value stays quiet too (#901): the quotes
+  // around the value dodge the identifier guard, so class values are skipped
+  // up front. Plain `class` counts as well as `className`, quoted with either
+  // quote, and the space variant inside a value ("blazing fast" as two classes).
+  assert.deepStrictEqual(buzz('<div className="lightning-fast">New</div>\n', "Hero.tsx"), []);
+  assert.deepStrictEqual(buzz('<div className="blazing-fast">New</div>\n', "Hero.tsx"), []);
+  assert.deepStrictEqual(buzz('<div class="lightning-fast">New</div>\n', "Hero.tsx"), []);
+  assert.deepStrictEqual(buzz("<div className='blazing-fast'>New</div>\n", "Hero.tsx"), []);
+  assert.deepStrictEqual(buzz('<div className="blazing fast">New</div>\n', "Hero.tsx"), []);
+  // But the same phrase in visible text on the same line still flags, even
+  // when the tag also carries a class value.
+  assert.deepStrictEqual(buzz('<div className="card">Our product is lightning-fast</div>\n', "Hero.tsx"), [1]);
+  assert.deepStrictEqual(buzz('<div class="card">Blazing fast builds</div>\n', "Hero.tsx"), [1]);
   assert.deepStrictEqual(buzz("const blazingFast = true;\n", "a.ts"), []);
   assert.deepStrictEqual(buzz("const lightningFast = true;\n", "a.ts"), []);
 });
