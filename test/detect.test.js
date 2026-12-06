@@ -579,6 +579,32 @@ test("buzzword-copy flags common filler from issue #405", () => {
   assert.deepStrictEqual(buzz("const allInOne = true;\n", "a.ts"), []);
 });
 
+test("buzzword-copy flags blazing fast and lightning-fast (issue #848)", () => {
+  // Issue #848: the five repro lines from Hero.tsx each report buzzword-copy.
+  const buzz = (src, file) => scanSource(src, file).filter((f) => f.rule === "buzzword-copy").map((f) => f.line);
+  const hero = [
+    "<h1>Blazing fast builds</h1>",
+    "<p>Blazingly fast search for your docs</p>",
+    "<p>Lightning-fast deploys</p>",
+    "<p>Lightning fast checkout</p>",
+    "<p>Seamless deploys</p>",
+  ].join("\n") + "\n";
+  assert.deepStrictEqual(buzz(hero, "Hero.tsx"), [1, 2, 3, 4, 5]);
+  // The space variants of the hyphenated phrases flag too.
+  assert.deepStrictEqual(buzz("<p>Blazing-fast builds</p>\n", "Hero.tsx"), [1]);
+  assert.deepStrictEqual(buzz("<p>Blazingly-fast search</p>\n", "Hero.tsx"), [1]);
+  assert.deepStrictEqual(buzz("<p>Lightning fast checkout</p>\n", "Hero.tsx"), [1]);
+  // Near misses stay quiet: "fast" alone, the words in other phrases, and
+  // identifiers like a class name or a camelCase variable.
+  assert.deepStrictEqual(buzz("<p>Fast builds</p>\n", "Hero.tsx"), []);
+  assert.deepStrictEqual(buzz("<p>The blazing sun</p>\n", "Hero.tsx"), []);
+  assert.deepStrictEqual(buzz("<p>Lightning Network payments</p>\n", "Hero.tsx"), []);
+  assert.deepStrictEqual(buzz('<div className="lightning-fast-icon">New</div>\n', "Hero.tsx"), []);
+  assert.deepStrictEqual(buzz('<div className="blazing-fast-icon">New</div>\n', "Hero.tsx"), []);
+  assert.deepStrictEqual(buzz("const blazingFast = true;\n", "a.ts"), []);
+  assert.deepStrictEqual(buzz("const lightningFast = true;\n", "a.ts"), []);
+});
+
 test("buzzword-copy flags game-changing and game-changers (issue #717)", () => {
   const buzz = (src, file) => scanSource(src, file).filter((f) => f.rule === "buzzword-copy").map((f) => f.line);
   const hero = [
