@@ -5081,10 +5081,19 @@ const rules = [
       // A phrase inside a class or className attribute value (`className="lightning-fast"`)
       // is a class name, not copy (#901). The identifier guard below only skips matches
       // next to identifier characters, and the quotes around the value dodge it, so the
-      // quoted value ranges are collected up front.
-      const classValues = [...matches(/\b(?:className|class)\s*=\s*(?:"[^"]*"|'[^']*')/, code)].map((m) => [m.index, m.index + m[0].length]);
+      // quoted value ranges are collected up front. Only a value that belongs to a real
+      // opening tag counts: the same words in visible prose (`Service class = "seamless"`)
+      // stay findings, so each candidate is checked against ownerTag, which reads the
+      // tag with walkTag and skips quoted values and {...} expressions. Both the ranges
+      // and the phrase matches arrive in source order, so one forward cursor checks
+      // membership in linear time instead of scanning every range per match.
+      const classValues = [...matches(/\b(?:className|class)\s*=\s*(?:"[^"]*"|'[^']*')/, code)]
+        .filter((m) => ownerTag(code, m.index) !== null)
+        .map((m) => [m.index, m.index + m[0].length]);
+      let range = 0;
       for (const m of matches(re, code)) {
-        if (classValues.some(([start, end]) => m.index >= start && m.index < end)) continue;
+        while (range < classValues.length && m.index >= classValues[range][1]) range++;
+        if (range < classValues.length && m.index >= classValues[range][0]) continue;
         // The line up to the match, at most 300 characters back.
         const back = code.slice(Math.max(0, m.index - 300), m.index);
         const before = back.slice(back.lastIndexOf("\n") + 1);
