@@ -2189,6 +2189,69 @@ function namedCallArgument(code, from, to, name) {
   return "";
 }
 
+// Issue #1154 follow-up (PR #1181): dividing a fontSize by the font scale
+// cancels the scaling React Native applies, so the text never grows — the same
+// result as allowFontScaling={false}. The key may be quoted ("fontSize" or
+// 'fontSize'), so it is found in the raw code and checked against the string
+// literals: a quoted key is a standalone literal, and a bare key must not sit
+// inside one, so the same text inside a string stays quiet. The value is read
+// in the blanked source (strings and comments are spaces there, offsets
+// unchanged), so a slash inside a string or a comment cannot count as the
+// division, and a key inside a comment cannot scan into the next line.
+function fontSizeDividedByScale(code, stack) {
+  const noComment = blankComments(code, stack);
+  const blanked = blankLiterals(noComment, stack);
+  const literals = stringLiterals(code, stack);
+  const hits = [];
+  const scaleAt = /(?:PixelRatio\s*\.\s*getFontScale\s*\(\s*\)|(?:[\w$]+\s*\.\s*)?fontScale(?![\w$]))/y;
+  for (const m of matches(/(?<![\w$])(["']?)fontSize\1\s*:/g, code)) {
+    // A key inside a comment is blanked in noComment; a quoted key inside a
+    // larger string is not a standalone literal.
+    if (noComment.slice(m.index, m.index + m[0].length) !== m[0]) continue;
+    if (m[1]
+      ? !literals.some((l) => l.start === m.index && l.contents === "fontSize" && l.closed)
+      : literals.some((l) => m.index >= l.from && m.index < l.from + l.contents.length)) continue;
+    if (fontSizeValueDivided(blanked, m.index + m[0].length, scaleAt)) hits.push(m.index);
+  }
+  return hits;
+}
+
+// Scan one fontSize value in the blanked source for a division by the font
+// scale. Stops at the first top-level property boundary (, ; } ) ]); commas
+// and newlines inside nested groups do not end the value, so a compound
+// numerator such as Math.min(16, 20) and a value split over lines still count
+// (PR #1181 follow-up). A slash inside nested parens still counts, as the old
+// regex allowed it.
+function fontSizeValueDivided(text, from, scaleAt) {
+  let depth = 0;
+  const limit = Math.min(text.length, from + 2000);
+  let i = from;
+  while (i < limit && /\s/.test(text[i])) i++;
+  for (; i < limit; i++) {
+    const c = text[i];
+    if (c === "(" || c === "[") depth++;
+    else if (c === "{") {
+      if (depth === 0) return false;
+      depth++;
+    } else if (c === ")" || c === "]" || c === "}") {
+      if (depth === 0) return false;
+      depth--;
+    } else if (depth === 0 && (c === "," || c === ";")) return false;
+    else if (c === "/") {
+      if (text[i + 1] === "=") continue;
+      let j = i + 1;
+      while (j < limit && /\s/.test(text[j])) j++;
+      while (j < limit && text[j] === "(") {
+        j++;
+        while (j < limit && /\s/.test(text[j])) j++;
+      }
+      scaleAt.lastIndex = j;
+      if (scaleAt.test(text)) return true;
+    }
+  }
+  return false;
+}
+
 // The width: of the nearest call around index that sets one, like the Container
 // holding a BoxDecoration. null when it is missing or not a plain number.
 function enclosingDartWidth(dart, index, budget) {
@@ -4208,9 +4271,10 @@ const rules = [
         // result as allowFontScaling={false}. That covers PixelRatio
         // .getFontScale() and the fontScale from useWindowDimensions().
         // A bare read of the scale (a comparison, say) has no fontSize
-        // division and stays quiet. blankLiterals keeps the same text
-        // inside a string quiet, with offsets unchanged.
-        for (const m of matches(/fontSize\s*:\s*[^,;{}\n]{0,60}?\/\s*\(?\s*(?:PixelRatio\s*\.\s*getFontScale\s*\(\s*\)|(?:[\w$]+\s*\.\s*)?fontScale(?![\w$]))/, blankLiterals(code, stack))) hits.push(m.index);
+        // division and stays quiet. The key may be quoted, and the scan is
+        // literal- and comment-aware, so the same text inside a string or a
+        // comment stays quiet.
+        for (const i of fontSizeDividedByScale(code, stack)) hits.push(i);
       }
       if (stack === "kotlin") {
         // Issue #750: Density(density, fontScale) takes the font scale by
