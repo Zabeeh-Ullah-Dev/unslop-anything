@@ -4202,6 +4202,16 @@ const rules = [
       // lines are unchanged.
       const source = stack === "kotlin" ? blankLiterals(code, stack) : code;
       const hits = [...matches(re, source)].map((m) => m.index);
+      if (stack === "js") {
+        // Issue #1154: dividing a fontSize by the font scale cancels the
+        // scaling React Native applies, so the text never grows — the same
+        // result as allowFontScaling={false}. That covers PixelRatio
+        // .getFontScale() and the fontScale from useWindowDimensions().
+        // A bare read of the scale (a comparison, say) has no fontSize
+        // division and stays quiet. blankLiterals keeps the same text
+        // inside a string quiet, with offsets unchanged.
+        for (const m of matches(/fontSize\s*:\s*[^,;{}\n]{0,60}?\/\s*\(?\s*(?:PixelRatio\s*\.\s*getFontScale\s*\(\s*\)|(?:[\w$]+\s*\.\s*)?fontScale(?![\w$]))/, blankLiterals(code, stack))) hits.push(m.index);
+      }
       if (stack === "kotlin") {
         // Issue #750: Density(density, fontScale) takes the font scale by
         // position too, so Density(anything, 1f) pins it like fontScale = 1f.
