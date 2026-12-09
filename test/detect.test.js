@@ -889,6 +889,23 @@ test("style percentages and scale multipliers are not findings", () => {
   assert.deepStrictEqual(scanSource(src, "a.tsx"), []);
 });
 
+test("fixed-text-size flags fontSize divided by the font scale (issue #1154)", () => {
+  // Dividing a size by the font scale cancels the scaling React Native
+  // applies, so the text never grows — the same as allowFontScaling={false}.
+  const fixed = (src) => scanSource(src, "Title.tsx", { kind: "mobile" })
+    .filter((f) => f.rule === "fixed-text-size").map((f) => f.line);
+  assert.deepStrictEqual(fixed("<Text style={{ fontSize: 16 / PixelRatio.getFontScale() }}>Hi</Text>\n"), [1]);
+  assert.deepStrictEqual(fixed("const styles = StyleSheet.create({ title: { fontSize: 20 / PixelRatio.getFontScale() } });\n"), [1]);
+  assert.deepStrictEqual(fixed("const { fontScale } = useWindowDimensions();\nreturn <Text style={{ fontSize: 16 / fontScale }}>Hi</Text>;\n"), [2]);
+  // The existing opt-out still reports.
+  assert.deepStrictEqual(fixed("<Text allowFontScaling={false}>Hi</Text>\n"), [1]);
+  // A plain size, and reading the scale without dividing a size by it, stay quiet.
+  assert.deepStrictEqual(fixed("<Text style={{ fontSize: 16 }}>Hi</Text>\n"), []);
+  assert.deepStrictEqual(fixed("const large = PixelRatio.getFontScale() > 1.3;\n"), []);
+  // The same text inside a string stays quiet.
+  assert.deepStrictEqual(fixed('const s = "fontSize: 16 / PixelRatio.getFontScale()";\n'), []);
+});
+
 test("emoji pickers are not icon findings, labeled emoji are", () => {
   assert.deepStrictEqual(scanSource("const picks = ['😀', '😂', '🎉'];", "a.ts"), []);
   assert.deepStrictEqual(scanSource("<Text>🚀 Fast</Text>", "a.tsx").map((f) => f.rule), ["emoji-icon"]);
