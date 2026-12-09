@@ -1656,7 +1656,8 @@ function styleRules(css) {
   for (const m of matches(/[{};]/, css)) {
     if (m[0] === "{") {
       if (open.length) open[open.length - 1].leaf = false;
-      open.push({ prelude: css.slice(from, m.index).trim(), start: m.index + 1, leaf: true });
+      const rawPrelude = css.slice(from, m.index);
+      open.push({ prelude: rawPrelude.trim(), start: m.index + 1, leaf: true, at: from + rawPrelude.length - rawPrelude.trimStart().length });
     } else if (m[0] === "}") {
       const rule = open.pop();
       if (rule && rule.leaf) {
@@ -1667,15 +1668,26 @@ function styleRules(css) {
           .filter((prelude) => /^@(?:media|container)\b/.test(prelude) && !/^@media (?:only )?(?:screen|all)$/.test(prelude));
         // The selectors of the rules this one is nested in (SCSS, Less and
         // plain CSS nesting), innermost last; at-rules are conditions, not
-        // selectors (issue #1150).
-        const parents = open.filter((block) => !block.prelude.startsWith("@")).map((block) => block.prelude);
-        rules.push({ prelude: rule.prelude, start: rule.start, end: m.index, conditions, parents });
+        // selectors (issue #1150). `parentAt` holds the source offset of
+        // each enclosing prelude, parallel to `parents`, so a finding can
+        // point at the rule that actually carries the :hover instead of
+        // the leaf (issue #1180).
+        const enclosing = open.filter((block) => !block.prelude.startsWith("@"));
+        const parents = enclosing.map((block) => block.prelude);
+        const parentAt = enclosing.map((block) => block.at);
+        rules.push({ prelude: rule.prelude, start: rule.start, end: m.index, conditions, parents, parentAt });
       }
     }
     from = m.index + 1;
   }
   return rules;
 }
+
+// A nested comma list multiplies selectors: n nested `.x, .y` blocks
+// around one rule make 2^n selectors. Cap the expansion so a small
+// file cannot stall the scan or exhaust memory (issue #1180).
+const MAX_NESTED_SELECTORS = 256;
+const MAX_NESTED_SELECTOR_CHARS = 16384;
 
 // Resolve a rule's selector against the rules it is nested in (SCSS, Less
 // and plain CSS nesting): `&` stands for the parent selector, otherwise the
@@ -1685,7 +1697,13 @@ function nestedSelector(rule) {
   const expand = (child, parent) => (child.includes("&") ? child.replaceAll("&", parent) : `${parent} ${child}`);
   let selectors = splitCssValue(rule.prelude, ",").map((s) => s.trim());
   for (const parent of [...(rule.parents || [])].reverse()) {
-    selectors = splitCssValue(parent, ",").flatMap((p) => selectors.map((s) => expand(s, p.trim())));
+    const parts = splitCssValue(parent, ",").map((p) => p.trim());
+    // Expanding this parent would exceed the bound: stop here and keep
+    // the selectors expanded so far. Dropping outer parents can only
+    // lose a finding in a pathological file, never invent one.
+    if (selectors.length * parts.length > MAX_NESTED_SELECTORS) break;
+    selectors = parts.flatMap((p) => selectors.map((s) => expand(s, p)));
+    if (selectors.join(", ").length > MAX_NESTED_SELECTOR_CHARS) break;
   }
   return selectors.join(", ");
 }
@@ -6687,12 +6705,28 @@ const rules = [
       const words = (s) => s.replace(/([a-z])([A-Z])/g, "$1-$2").replace(/([A-Z])(?=[A-Z](?!s(?![a-z]))[a-z])/g, "$1-");
       for (const sheet of sheets) {
         for (const rule of styleRules(sheet.text)) {
+          // Skip the expansion when no selector in the nesting chain
+          // mentions :hover: expansion only substitutes and concatenates
+          // those preludes, so the resolved selector cannot contain it
+          // either, and expanding nested comma lists can blow up
+          // exponentially (issue #1180).
+          if (![rule.prelude, ...(rule.parents || [])].some((prelude) => /:hover(?![\w-])/.test(prelude))) continue;
           // A nested `&:hover` is read with its parent selector, so
           // `.btn { &:hover { ... } }` names the control (issue #1150).
           const selector = nestedSelector(rule);
           if (!/:hover(?![\w-])/.test(selector) || !(control.test(selector) || tabClass.test(words(selector)))) continue;
           if (!/(?:^|[;\s])(?:color|background(?:-color)?|border(?:-[a-z-]+)?|text-decoration(?:-[a-z-]+)?|box-shadow|outline(?:-[a-z-]+)?|fill|filter)\s*:/.test(sheet.text.slice(rule.start, rule.end))) continue;
-          const at = sheet.text.lastIndexOf(rule.prelude, rule.start);
+          // The :hover may live in an enclosing rule rather than the
+          // leaf, so report the innermost prelude that mentions it
+          // (issue #1180): the leaf's own line when it carries the
+          // hover, otherwise the hover ancestor's line.
+          const leafAt = sheet.text.lastIndexOf(rule.prelude, rule.start);
+          const chain = [{ at: leafAt, text: rule.prelude }];
+          for (let i = (rule.parents || []).length - 1; i >= 0; i--) {
+            chain.push({ at: (rule.parentAt || [])[i], text: rule.parents[i] });
+          }
+          const hover = chain.find((p) => /:hover(?![\w-])/.test(p.text));
+          const at = hover && hover.at !== undefined && hover.at !== -1 ? hover.at : leafAt;
           return [sheet.offset + (at === -1 ? rule.start : at)];
         }
       }
