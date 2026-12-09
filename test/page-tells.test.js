@@ -45,6 +45,27 @@ test("hover-no-focus reads a nested &:hover with its parent selector (issue #115
   assert.deepStrictEqual(linesFor("hover-no-focus", ".title {\n  &:hover { color: #222; }\n}\n", "title.scss"), []);
 });
 
+test("hover-no-focus reports the hover ancestor's line when :hover is nested (issue #1180)", () => {
+  // The :hover is on line 2; the leaf .title is on line 4.
+  assert.deepStrictEqual(linesFor("hover-no-focus", ".btn {\n  &:hover {\n    background: #222;\n    .title { color: #eee; }\n  }\n}\n", "a.css"), [2]);
+  // The :hover is on the outermost rule, two levels above the leaf.
+  assert.deepStrictEqual(linesFor("hover-no-focus", ".btn:hover {\n  .wrap {\n    .title { color: #eee; }\n  }\n}\n", "a.css"), [1]);
+  // A leaf that carries its own :hover still reports on its own line.
+  assert.deepStrictEqual(linesFor("hover-no-focus", ".btn {\n  background: #111;\n  &:hover { background: #222; }\n}\n", "button.scss"), [3]);
+});
+
+test("hover-no-focus does not expand deeply nested comma selectors without :hover (issue #1180)", () => {
+  // 30 nested `.x, .y` blocks would make 2^30 selectors if expanded.
+  let deep = ".title { color: #222; }";
+  for (let i = 0; i < 30; i++) deep = `.x, .y {\n${deep}\n}`;
+  assert.deepStrictEqual(linesFor("hover-no-focus", deep, "a.css"), []);
+  // The same nesting around a real hovered control still reports, on the
+  // hover's own line, even though the expansion is capped.
+  let hovered = ".btn:hover { background: #222; }";
+  for (let i = 0; i < 30; i++) hovered = `.x, .y {\n${hovered}\n}`;
+  assert.deepStrictEqual(linesFor("hover-no-focus", hovered, "a.css"), [31]);
+});
+
 test("accent-word reads an underlined word in a heading", () => {
   const rulesFor = (src) => scanSource(src, "Hero.tsx", { kind: "web" }).map((f) => f.rule);
   assert.deepStrictEqual(rulesFor("<h1>Our <u>fast</u> platform</h1>\n"), ["accent-word"]);
