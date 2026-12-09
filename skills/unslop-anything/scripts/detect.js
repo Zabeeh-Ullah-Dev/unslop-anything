@@ -1665,12 +1665,29 @@ function styleRules(css) {
           // A container name and the text of a style query are case-sensitive.
           .map((prelude) => prelude.replace(/((?<=^@container )(?!not )[\w-]+(?= |$)|(?<=\bstyle)\([^()]*\))|[A-Z]+/gi, (text, keep) => keep || text.toLowerCase()))
           .filter((prelude) => /^@(?:media|container)\b/.test(prelude) && !/^@media (?:only )?(?:screen|all)$/.test(prelude));
-        rules.push({ prelude: rule.prelude, start: rule.start, end: m.index, conditions });
+        // The selectors of the rules this one is nested in (SCSS, Less and
+        // plain CSS nesting), innermost last; at-rules are conditions, not
+        // selectors (issue #1150).
+        const parents = open.filter((block) => !block.prelude.startsWith("@")).map((block) => block.prelude);
+        rules.push({ prelude: rule.prelude, start: rule.start, end: m.index, conditions, parents });
       }
     }
     from = m.index + 1;
   }
   return rules;
+}
+
+// Resolve a rule's selector against the rules it is nested in (SCSS, Less
+// and plain CSS nesting): `&` stands for the parent selector, otherwise the
+// parent is a descendant combinator. Parents are combined innermost first,
+// so a `&` in a parent is itself resolved by the rule outside it (issue #1150).
+function nestedSelector(rule) {
+  const expand = (child, parent) => (child.includes("&") ? child.replaceAll("&", parent) : `${parent} ${child}`);
+  let selectors = splitCssValue(rule.prelude, ",").map((s) => s.trim());
+  for (const parent of [...(rule.parents || [])].reverse()) {
+    selectors = splitCssValue(parent, ",").flatMap((p) => selectors.map((s) => expand(s, p.trim())));
+  }
+  return selectors.join(", ");
 }
 
 // Whether a focus rule draws something in place of the outline: a ring, a
@@ -6670,7 +6687,10 @@ const rules = [
       const words = (s) => s.replace(/([a-z])([A-Z])/g, "$1-$2").replace(/([A-Z])(?=[A-Z](?!s(?![a-z]))[a-z])/g, "$1-");
       for (const sheet of sheets) {
         for (const rule of styleRules(sheet.text)) {
-          if (!/:hover(?![\w-])/.test(rule.prelude) || !(control.test(rule.prelude) || tabClass.test(words(rule.prelude)))) continue;
+          // A nested `&:hover` is read with its parent selector, so
+          // `.btn { &:hover { ... } }` names the control (issue #1150).
+          const selector = nestedSelector(rule);
+          if (!/:hover(?![\w-])/.test(selector) || !(control.test(selector) || tabClass.test(words(selector)))) continue;
           if (!/(?:^|[;\s])(?:color|background(?:-color)?|border(?:-[a-z-]+)?|text-decoration(?:-[a-z-]+)?|box-shadow|outline(?:-[a-z-]+)?|fill|filter)\s*:/.test(sheet.text.slice(rule.start, rule.end))) continue;
           const at = sheet.text.lastIndexOf(rule.prelude, rule.start);
           return [sheet.offset + (at === -1 ? rule.start : at)];
