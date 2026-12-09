@@ -906,6 +906,34 @@ test("fixed-text-size flags fontSize divided by the font scale (issue #1154)", (
   assert.deepStrictEqual(fixed('const s = "fontSize: 16 / PixelRatio.getFontScale()";\n'), []);
 });
 
+test("fixed-text-size flags a compound or multiline fontSize divided by the font scale (PR #1181)", () => {
+  const fixed = (src) => scanSource(src, "Title.tsx", { kind: "mobile" })
+    .filter((f) => f.rule === "fixed-text-size").map((f) => f.line);
+  // A comma inside the numerator's own call does not end the value.
+  assert.deepStrictEqual(fixed("const styles = StyleSheet.create({ title: { fontSize: Math.min(16, 20) / fontScale } });\n"), [1]);
+  assert.deepStrictEqual(fixed("const styles = StyleSheet.create({ title: { fontSize: Math.max(14, 20) / PixelRatio.getFontScale() } });\n"), [1]);
+  // A newline between the numerator and the slash does not end the value.
+  assert.deepStrictEqual(fixed("const styles = StyleSheet.create({\n  title: {\n    fontSize: 16\n      / PixelRatio.getFontScale(),\n  },\n});\n"), [3]);
+  assert.deepStrictEqual(fixed("const styles = StyleSheet.create({\n  title: {\n    fontSize: Math.min(\n      16,\n      20,\n    ) / fontScale,\n  },\n});\n"), [3]);
+  // The value still ends at the next property, so a division in a later
+  // property is not attributed to fontSize.
+  assert.deepStrictEqual(fixed("const styles = StyleSheet.create({\n  title: { fontSize: 16, lineHeight: 20 / fontScale },\n});\n"), []);
+  assert.deepStrictEqual(fixed("const styles = StyleSheet.create({\n  title: {\n    fontSize: 16,\n    lineHeight: 20 / fontScale,\n  },\n});\n"), []);
+});
+
+test("fixed-text-size flags a quoted fontSize divided by the font scale (PR #1181)", () => {
+  const fixed = (src) => scanSource(src, "Title.tsx", { kind: "mobile" })
+    .filter((f) => f.rule === "fixed-text-size").map((f) => f.line);
+  // Quoted keys are still property keys: blankLiterals removes the key, so
+  // the matcher reads it in the raw code and checks it against the literals.
+  assert.deepStrictEqual(fixed("const styles = StyleSheet.create({ title: { \"fontSize\": 20 / PixelRatio.getFontScale() } });\n"), [1]);
+  assert.deepStrictEqual(fixed("const styles = StyleSheet.create({ title: { 'fontSize': 16 / fontScale } });\n"), [1]);
+  assert.deepStrictEqual(fixed("const styles = StyleSheet.create({ title: { \"fontSize\": 16 / dims.fontScale } });\n"), [1]);
+  // A quoted key inside a string is text, not a key, and stays quiet.
+  assert.deepStrictEqual(fixed("const s = '{\"fontSize\": 16 / PixelRatio.getFontScale()}';\n"), []);
+  assert.deepStrictEqual(fixed("const s = '\"fontSize\": 16 / fontScale';\n"), []);
+});
+
 test("emoji pickers are not icon findings, labeled emoji are", () => {
   assert.deepStrictEqual(scanSource("const picks = ['😀', '😂', '🎉'];", "a.ts"), []);
   assert.deepStrictEqual(scanSource("<Text>🚀 Fast</Text>", "a.tsx").map((f) => f.rule), ["emoji-icon"]);
