@@ -36,6 +36,15 @@ test("hover-no-focus reads tab as a whole word in a class name (issue #1029)", (
   for (const sel of [".tab", ".tabs", ".tab-item", ".tabs__trigger", ".nav-tab", ".tabTrigger", ".settingsTab", ".tablist", ".TABTrigger", ".TABOn", ".TABs",'[role="menuItem" i]']) assert.deepStrictEqual(hover(sel), [1], sel);
 });
 
+test("hover-no-focus reads a nested &:hover with its parent selector (issue #1150)", () => {
+  assert.deepStrictEqual(linesFor("hover-no-focus", ".btn {\n  background: #111;\n  &:hover { background: #222; }\n}\n", "button.scss"), [3]);
+  assert.deepStrictEqual(linesFor("hover-no-focus", ".btn {\n  background: #111;\n  &:hover { background: #222; }\n}\n", "button.css"), [3]);
+  assert.deepStrictEqual(linesFor("hover-no-focus", "<style lang=\"scss\">\n.nav-link {\n  &:hover { color: #222; }\n}\n</style>\n", "Nav.vue"), [3]);
+  // A nested focus style stays quiet, and so does a hover on a class that is not a control.
+  assert.deepStrictEqual(linesFor("hover-no-focus", ".btn {\n  &:hover { background: #222; }\n  &:focus-visible { outline: 2px solid #222; }\n}\n", "button.scss"), []);
+  assert.deepStrictEqual(linesFor("hover-no-focus", ".title {\n  &:hover { color: #222; }\n}\n", "title.scss"), []);
+});
+
 test("accent-word reads an underlined word in a heading", () => {
   const rulesFor = (src) => scanSource(src, "Hero.tsx", { kind: "web" }).map((f) => f.rule);
   assert.deepStrictEqual(rulesFor("<h1>Our <u>fast</u> platform</h1>\n"), ["accent-word"]);
