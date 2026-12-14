@@ -7465,6 +7465,30 @@ fun SectionLabel() {
   ).filter((f) => f.rule === "tracked-caps-label");
   assert.strictEqual(xmlFlagged.length, 1);
 
+  // AppCompat and Material widgets write app:textAllCaps (issue #1635).
+  const appFlagged = scanSource(
+    `<TextView xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="wrap_content"
+    android:layout_height="wrap_content"
+    android:text="@string/features"
+    app:textAllCaps="true"
+    android:letterSpacing="0.15" />`,
+    "res/layout/label_app.xml",
+  ).filter((f) => f.rule === "tracked-caps-label");
+  assert.strictEqual(appFlagged.length, 1);
+
+  // Near misses stay quiet: caps off, and tracking under 0.05.
+  for (const quiet of [
+    `<TextView app:textAllCaps="false" android:letterSpacing="0.15" />`,
+    `<TextView app:textAllCaps="true" android:letterSpacing="0.02" />`,
+  ]) {
+    assert.deepStrictEqual(
+      scanSource(quiet, "res/layout/quiet.xml").filter((f) => f.rule === "tracked-caps-label"),
+      [],
+    );
+  }
+
   assert.deepStrictEqual(
     scanSource(
       `Text(text = "OVERVIEW", letterSpacing = 0.5.sp)
