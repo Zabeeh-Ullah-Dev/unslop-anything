@@ -6248,7 +6248,8 @@ const rules = [
         }
       }
       if (stack === "xml") {
-        for (const m of matches(/android:textAllCaps\s*=\s*["']true["']/, code)) {
+        // AppCompat and Material widgets write app:textAllCaps (#1635).
+        for (const m of matches(/(?:android|app):textAllCaps\s*=\s*["']true["']/, code)) {
           const open = code.lastIndexOf("<", m.index);
           const close = code.indexOf(">", m.index);
           const block = code.slice(open === -1 ? Math.max(0, m.index - 200) : open, close === -1 ? m.index + 200 : close);
