@@ -6242,8 +6242,9 @@ const rules = [
       if (stack === "kotlin") {
         // Compose tracking is written in sp or em, and em is relative to the font
         // size, so it needs its own threshold, the 0.05 the CSS and Android XML
-        // branches use (#552). sp keeps its threshold of 1.
-        for (const m of matches(/letterSpacing\s*=\s*(\d+(?:\.\d+)?)\.(sp|em)\b/, code)) {
+        // branches use (#552). sp keeps its threshold of 1. A Float literal
+        // puts an f or F before the unit, as in 2f.sp (#1631).
+        for (const m of matches(/letterSpacing\s*=\s*(\d+(?:\.\d+)?)[fF]?\.(sp|em)\b/, code)) {
           if ((m[2] === "em" ? +m[1] >= 0.05 : +m[1] >= 1) && capsText(m)) hits.push(m.index);
         }
       }
