@@ -7490,11 +7490,18 @@ test("tracked-caps-label reads Compose letter spacing written in em (issue #552)
   // The sp form keeps its threshold of 1.
   assert.deepStrictEqual(flagged('Text("OVERVIEW", letterSpacing = 2.sp)\n'), ["tracked-caps-label"]);
 
+  // Float literals put an f or F before the unit (issue #1631).
+  assert.deepStrictEqual(flagged('Text("OVERVIEW", letterSpacing = 2f.sp)\n'), ["tracked-caps-label"]);
+  assert.deepStrictEqual(flagged('Text("OVERVIEW", letterSpacing = 2F.sp)\n'), ["tracked-caps-label"]);
+  assert.deepStrictEqual(flagged('Text("OVERVIEW", letterSpacing = 0.15f.em)\n'), ["tracked-caps-label"]);
+
   // Near misses stay quiet: tracking under 0.05em, a label that is not in
   // capitals, and sp under 1.
   assert.deepStrictEqual(flagged('Text("OVERVIEW", letterSpacing = 0.02.em)\n'), []);
   assert.deepStrictEqual(flagged('Text("Overview", letterSpacing = 0.1.em)\n'), []);
   assert.deepStrictEqual(flagged('Text("OVERVIEW", letterSpacing = 0.5.sp)\n'), []);
+  assert.deepStrictEqual(flagged('Text("OVERVIEW", letterSpacing = 0.5f.sp)\n'), []);
+  assert.deepStrictEqual(flagged('Text("OVERVIEW", letterSpacing = 0.02f.em)\n'), []);
 });
 
 test("tracked-caps-label pairs Android style items within the same style (issue #553)", () => {
